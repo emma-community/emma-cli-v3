@@ -307,16 +307,42 @@ func shapeAttributes(d *emma.ProductDetail) []string {
 type templateFlags struct {
 	provider, location, name string
 	template                 int64
+	use, sets                []string
 }
 
 func (a *App) productTemplateCmd() *cobra.Command {
 	var f templateFlags
 	cmd := &cobra.Command{
 		Use:   "template KEY",
-		Short: "Print a starter plan file for a product",
-		Long: `Print a starter plan file: one CREATE line of the product with its mandatory
-attributes. Save it, edit it (or override values with --set), then check it
+		Short: "Print a starter plan file for a product and what it needs",
+		Long: `Print a starter plan file: a CREATE line of the product with its mandatory
+attributes, and a line for every product the platform says it needs to be
+ordered. Save it, edit it (or override values with --set), then check it
 with ` + "`emma plan check -f FILE`" + ` and order it with ` + "`emma apply -f FILE`" + `.
+
+The platform decides the other lines (needs MANAGE; saves nothing):
+  - the products created with it (a virtual machine's system volume), from
+    its configuration resolution;
+  - its prerequisites, closed (a machine's subnet and security group, the
+    subnet's subnetwork, the subnetwork's network), from its prerequisite
+    resolution. The platform looks in the project first: a prerequisite it
+    finds there is linked by instance id, not created.
+Each line gets the platform's ephemeralId and the links[] it states (side
+and counterpart), and the values the platform settled for it (connector,
+provider account, data centre carried over from the product, defaults it
+derived); the rest as below. A network needs nothing: its file is one line.
+
+--set products[LINE].attributes.KEY=VALUE sets a value in the file, LINE an
+index, a productKey or * as in plan check. The values of the product's own
+line are set first and sent to the platform, so what it derives from them is
+filled on the other lines (a machine's compute type decides its volume's
+size and disk type); the rest are set once the lines are there.
+
+--use KEY=INSTANCE_ID (repeatable) reuses a running instance of product KEY
+instead of the line the platform added: the lines that linked to it link to
+the instance, and the lines only it needed (the chain above it, the members
+created with it) are left out. It replaces the instance the platform chose
+when it found one.
 
 Each value is filled, in this order, from:
   1. placement: --provider and --location (a location code such as eu-west-3,
@@ -332,13 +358,20 @@ Each value is filled, in this order, from:
   4. otherwise a placeholder "<required: TYPE>", which plan check, plan create
      and apply refuse to send until it is replaced.
 Without --provider and --location nothing is placed. Optional attributes are
-left out; the table output lists them in its head comment.
+left out; the table output lists the product's in its head comment.
 
-The table output is commented YAML; -o yaml and -o json print the same
-document without comments; -o name prints the product key.`,
+Address a line in --set by its productKey (products[subnet].attributes.cidr)
+or index; products[*].attributes.KEY sets KEY on every line that has it.
+
+The table output is commented YAML: its head lists each line, what it is
+for and its open values; -o yaml and -o json print the same document
+without comments; -o name prints the product key.`,
 		Example: `  emma product template network --name my-net > net.yaml
-  emma product template virtual-machine --provider AWS --location eu-west-3 > vm.yaml
-  emma plan check -f vm.yaml --set 'products[0].attributes.cpuCount=2'`,
+  emma product template virtual-machine --provider HETZNER --location hel1 --name web \
+    --set 'products[virtual-machine].attributes.providerComputeType=cx23' > vm.yaml
+  emma plan check -f vm.yaml --set 'products[*].attributes.providerAccountId=ACCOUNT_ID' \
+    --set 'products[subnet].attributes.cidr=10.20.0.0/24'
+  emma product template virtual-machine --provider HETZNER --location hel1 --use subnet=INSTANCE_ID`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error { return a.template(cmd, args[0], f) },
 	}
@@ -346,7 +379,9 @@ document without comments; -o name prints the product key.`,
 	fl.StringVar(&f.provider, "provider", "", "provider code of the location, for example AWS (with --location)")
 	fl.StringVar(&f.location, "location", "", "location code or id at --provider, for example eu-west-3")
 	fl.Int64Var(&f.template, "template", 0, "OS template id at the location (default: the first orderable one)")
-	fl.StringVar(&f.name, "name", "", "plan and instance name (default KEY-xxxxxx)")
+	fl.StringVar(&f.name, "name", "", "plan and instance name (default KEY-xxxxxx); the other lines are NAME-THEIRKEY")
+	fl.StringArrayVar(&f.sets, "set", nil, "products[LINE].attributes.KEY=VALUE: set a value; one of the product's line is sent to the\nplatform, which resolves the other lines from it (repeatable; LINE as in plan check)")
+	fl.StringArrayVar(&f.use, "use", nil, "KEY=INSTANCE_ID: link to this running instance of product KEY instead of creating it (repeatable)")
 	cmd.MarkFlagsRequiredTogether("provider", "location")
 	return cmd
 }
@@ -354,6 +389,10 @@ document without comments; -o name prints the product key.`,
 func (a *App) template(cmd *cobra.Command, key string, f templateFlags) error {
 	if f.template != 0 && f.location == "" {
 		return exitcode.Usagef("--template needs --provider and --location")
+	}
+	use, err := parseUse(f.use)
+	if err != nil {
+		return err
 	}
 	c, _, err := a.client(cmd.Context())
 	if err != nil {
@@ -364,7 +403,7 @@ func (a *App) template(cmd *cobra.Command, key string, f templateFlags) error {
 	if err != nil {
 		return err
 	}
-	in := planfile.TemplateInput{Product: d, Name: f.name}
+	in := planfile.TemplateInput{Product: d, Name: f.name, ID: a.newID()}
 	if in.Name == "" {
 		in.Name = key + "-" + a.suffix()
 	}
@@ -387,6 +426,19 @@ func (a *App) template(cmd *cobra.Command, key string, f templateFlags) error {
 		}
 	}
 	file := planfile.Template(in)
+	for _, s := range f.sets {
+		if _, err := file.Set(s, true); err != nil {
+			return exitcode.Usagef("%v", err)
+		}
+	}
+	if err := a.topology(cmd, file, use); err != nil {
+		return err
+	}
+	for _, s := range f.sets {
+		if _, err := file.Set(s, false); err != nil {
+			return exitcode.Usagef("%v", err)
+		}
+	}
 	if a.format != output.Table {
 		return a.render(output.View{Data: file, Names: []string{d.ProductKey}})
 	}
@@ -396,6 +448,64 @@ func (a *App) template(cmd *cobra.Command, key string, f templateFlags) error {
 	}
 	_, err = a.IO.Out.Write(b)
 	return err
+}
+
+// parseUse reads the --use KEY=INSTANCE_ID flags.
+func parseUse(flags []string) (map[string]uuid.UUID, error) {
+	use := map[string]uuid.UUID{}
+	for _, u := range flags {
+		k, v, ok := strings.Cut(u, "=")
+		id, err := uuid.Parse(strings.TrimSpace(v))
+		if !ok || k == "" || err != nil {
+			return nil, exitcode.Usagef("--use %q: want KEY=INSTANCE_ID, for example subnet=00000000-0000-4000-8000-000000000000", u)
+		}
+		if _, dup := use[k]; dup {
+			return nil, exitcode.Usagef("--use %s given twice", k)
+		}
+		use[k] = id
+	}
+	return use, nil
+}
+
+// topology asks the platform what file's product needs and adds it: the
+// members created with it, its prerequisites, the details of their
+// products, and each --use instance, checked to be of its product.
+func (a *App) topology(cmd *cobra.Command, file *planfile.File, use map[string]uuid.UUID) error {
+	ctx := cmd.Context()
+	c, _, err := a.client(ctx)
+	if err != nil {
+		return err
+	}
+	cfg, err := c.ResolveConfiguration(ctx, file.ConfigurationRequest())
+	if err != nil {
+		return err
+	}
+	prq, err := c.ResolvePrerequisites(ctx, file.PrerequisiteRequest(cfg))
+	if err != nil {
+		return err
+	}
+	t := planfile.Topology{Configuration: cfg, Prerequisites: prq, Products: map[string]*emma.ProductDetail{}, Use: use}
+	for _, key := range planfile.ProductKeys(cfg, prq) {
+		if key == file.Products[0].ProductKey {
+			continue
+		}
+		if t.Products[key], err = c.Products().Get(ctx, key); err != nil {
+			return err
+		}
+	}
+	for key, id := range use {
+		in, err := c.Instances().Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if in.ProductKey != key {
+			return exitcode.Usagef("--use %s=%s: that instance is a %s, not a %s", key, id, in.ProductKey, key)
+		}
+	}
+	if err := file.AddTopology(t); err != nil {
+		return exitcode.Usagef("%v", err)
+	}
+	return nil
 }
 
 // suffix is six random hex digits for a default name.

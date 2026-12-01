@@ -1,14 +1,29 @@
 exit: 0
 --- stdout
-# Plan file: one CREATE line of product "virtual-machine" (Virtual Machine).
+# Plan file: 7 CREATE lines: product "virtual-machine" (Virtual Machine) and what the platform
+# says it needs: the products created with it and its prerequisites, linked.
+
+#   products[0]  virtual-machine          the product asked for; open: cpuCount, ramSizeMb
+#   products[1]  volume                   created with products[0]; open: providerDiskType
+#   products[2]  security-group           needed by products[0]
+#   products[3]  subnet                   needed by products[0]; open: cidr
+#   products[4]  subnetwork               needed by products[3]; open: dataCenterName
+#   products[5]  network                  needed by products[3], products[4]
+#   products[6]  sg-rule-emma-management  created with products[2]
 
 # Check it:  emma plan check -f FILE      (saves nothing)
 # Order it:  emma apply -f FILE           (saves the plan, shows the price, asks, orders)
-# Change a value without editing:  --set products[0].attributes.KEY=VALUE
+# Change a value without editing:  --set 'products[KEY].attributes.ATTR=VALUE'
+#   (KEY: the line's productKey, or its index); --set 'products[*].attributes.ATTR=VALUE'
+#   sets ATTR on every line that has it.
 # A "<required: …>" value must be replaced before the plan is sent.
-# Placement: pass --provider and --location to fill connectorName, dataCenterName and locationId.
+# Set virtual-machine's own values when templating, and the platform fills what it derives
+# from them on the other lines (a volume's size from the machine's type):
+#   emma product template virtual-machine … --set 'products[virtual-machine].attributes.ATTR=VALUE'
+# Reuse a running instance instead of a line (and what only it needed):
+#   emma product template virtual-machine … --use KEY=INSTANCE_ID
 
-# Optional attributes (add under attributes):
+# Optional attributes of products[0] (virtual-machine) (add under its attributes):
 #   locationId     string
 #   templateId     integer
 #   driverProfile  string, default NONE
@@ -18,12 +33,67 @@ name: virtual-machine-a1b2c3
 products:
   - productKey: virtual-machine
     operationType: CREATE
+    ephemeralId: 00000000-0000-4000-8000-0000000e0001
+    links:
+      - {side: FROM, counterpartEphemeralId: 00000000-0000-4000-8000-000000000707} # products[2] (security-group)
+      - {side: FROM, counterpartEphemeralId: 00000000-0000-4000-8000-000000000706} # products[3] (subnet)
     attributes:
-      connectorName: '<required: string>' # string, required
-      providerAccountId: '<required: string>' # string, required
-      dataCenterName: '<required: string>' # string, required
+      connectorName: aws # string, required; from the platform (user)
+      providerAccountId: 00000000-0000-4000-8000-000000000701 # string, required; from the platform (derived)
+      dataCenterName: af-south-1 # string, required; from the platform (user)
       name: virtual-machine-a1b2c3 # string, required, max 255 chars
       cpuType: STANDARD # string, required, one of SHARED|STANDARD|HPC, default STANDARD
       cpuCount: '<required: integer>' # integer, required, 1..64
       ramSizeMb: '<required: integer>' # integer, required
+  - productKey: volume
+    operationType: CREATE
+    ephemeralId: 00000000-0000-4000-8000-000000000700
+    links:
+      - {side: TO, counterpartEphemeralId: 00000000-0000-4000-8000-0000000e0001} # products[0] (virtual-machine)
+    attributes:
+      connectorName: aws # string, required; from the platform (derived)
+      providerAccountId: 00000000-0000-4000-8000-000000000701 # string, required; from the platform (derived)
+      dataCenterName: af-south-1 # string, required; from the platform (edge binding)
+      name: virtual-machine-a1b2c3-volume # string, required, max 255 chars
+      type: SSD # string, required, one of SSD|SSD_PLUS, default SSD
+      sizeGb: 8 # integer, required, 1..16384, default 8
+      providerDiskType: '<required: string>' # string, required
+  - productKey: security-group
+    operationType: CREATE
+    ephemeralId: 00000000-0000-4000-8000-000000000707
+    attributes:
+      name: virtual-machine-a1b2c3-security-group # string, required, max 255 chars
+  - productKey: subnet
+    operationType: CREATE
+    ephemeralId: 00000000-0000-4000-8000-000000000706
+    links:
+      - {side: TO, counterpartEphemeralId: 00000000-0000-4000-8000-000000000709} # products[5] (network)
+      - {side: FROM, counterpartEphemeralId: 00000000-0000-4000-8000-000000000708} # products[4] (subnetwork)
+    attributes:
+      name: virtual-machine-a1b2c3-subnet # string, required, max 255 chars
+      connectorName: aws # string, required; from the platform (edge binding)
+      providerAccountId: 00000000-0000-4000-8000-000000000701 # string, required; from the platform (derived)
+      dataCenterName: af-south-1 # string, required; from the platform (edge binding)
+      cidr: '<required: string>' # string, required
+  - productKey: subnetwork
+    operationType: CREATE
+    ephemeralId: 00000000-0000-4000-8000-000000000708
+    links:
+      - {side: TO, counterpartEphemeralId: 00000000-0000-4000-8000-000000000709} # products[5] (network)
+    attributes:
+      providerAccountId: 00000000-0000-4000-8000-000000000701 # string, required; from the platform (derived)
+      dataCenterName: '<required: string>' # string, required
+      name: virtual-machine-a1b2c3-subnetwork # string, required, max 255 chars
+      connectorName: aws # string, required; from the platform (edge binding)
+  - productKey: network
+    operationType: CREATE
+    ephemeralId: 00000000-0000-4000-8000-000000000709
+    attributes:
+      name: virtual-machine-a1b2c3-network # string, required, max 255 chars
+  - productKey: sg-rule-emma-management
+    operationType: CREATE
+    ephemeralId: 00000000-0000-4000-8000-00000000070a
+    links:
+      - {side: TO, counterpartEphemeralId: 00000000-0000-4000-8000-000000000707} # products[2] (security-group)
+    attributes: {}
 --- stderr

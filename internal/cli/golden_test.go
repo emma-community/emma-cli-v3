@@ -332,25 +332,196 @@ func TestTemplateCheckRoundTrip(t *testing.T) {
 			}
 		})
 	}
-	// A template with a placeholder is refused until it is set.
+}
+
+// TestTemplateTopologyRoundTrip prints a machine's template, which holds
+// every line the platform resolved, linked; checks that its placeholders
+// are refused with a --set hint; and checks it once they are set: the
+// check carries the seven lines and their links.
+func TestTemplateTopologyRoundTrip(t *testing.T) {
 	h, gw := commerce(t)
 	r := h.run("product", "template", "virtual-machine", "--provider", "AWS", "--location", "af-south-1", "-o", "yaml")
+	if r.code != 0 {
+		t.Fatalf("template: %d %s", r.code, r.err)
+	}
 	path := filepath.Join(t.TempDir(), "vm.yaml")
 	if err := os.WriteFile(path, []byte(r.out), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if r := h.run("plan", "check", "-f", path); r.code != exitcode.Usage || !strings.Contains(r.err, "is still the placeholder") {
+	if r := h.run("plan", "check", "-f", path); r.code != exitcode.Usage ||
+		!strings.Contains(r.err, "--set products[virtual-machine].attributes.cpuCount=VALUE") {
 		t.Fatalf("placeholder: %d %s", r.code, r.err)
 	}
-	r = h.run("plan", "check", "-f", path, "--set", "products[0].attributes.providerAccountId=acc-1",
-		"--set", "products[0].attributes.cpuCount=2", "--set", "products[0].attributes.ramSizeMb=4096")
-	if r.code != 0 {
-		t.Fatalf("set: %d %s", r.code, r.err)
+	sets := []string{"plan", "check", "-f", path, "-o", "json",
+		"--set", "products[*].attributes.providerAccountId=acc-1",
+		"--set", "products[virtual-machine].attributes.cpuCount=2", "--set", "products[virtual-machine].attributes.ramSizeMb=4096",
+		"--set", "products[volume].attributes.providerDiskType=SSD", "--set", "products[volume].attributes.sizeGb=40"}
+	if r := h.run(sets...); r.code != exitcode.Usage || !strings.Contains(r.err, "--set products[subnet].attributes.cidr=VALUE") {
+		t.Fatalf("cidr: %d %s", r.code, r.err)
 	}
-	if n := len(gw.Requests("POST", "{scope}/deployment-plan-checks")); n != 1 {
-		t.Errorf("%d checks", n)
+	if r := h.run(append(sets, "--set", "products[subnet].attributes.cidr=10.20.0.0/24")...); r.code != 0 {
+		t.Fatalf("check: %d %s", r.code, r.err)
+	}
+	reqs := gw.Requests("POST", "{scope}/deployment-plan-checks")
+	if len(reqs) != 1 {
+		t.Fatalf("%d checks", len(reqs))
+	}
+	var body emma.PlanCheckRequest
+	if err := json.Unmarshal([]byte(reqs[0].Body), &body); err != nil {
+		t.Fatal(err)
+	}
+	links := map[string][]string{}
+	keyOf := map[string]string{}
+	for _, p := range body.Products {
+		keyOf[p.EphemeralId.String()] = p.ProductKey
+	}
+	for _, p := range body.Products {
+		for _, l := range deref(p.Links) {
+			links[p.ProductKey] = append(links[p.ProductKey], string(l.Side)+" "+keyOf[l.CounterpartEphemeralId.String()])
+		}
+		for _, a := range deref(p.Attributes) {
+			if a.AttributeKey == "providerAccountId" && a.Value != "acc-1" {
+				t.Errorf("%s providerAccountId %v", p.ProductKey, a.Value)
+			}
+		}
+	}
+	want := map[string][]string{
+		"virtual-machine": {"FROM security-group", "FROM subnet"}, "volume": {"TO virtual-machine"},
+		"subnet": {"TO network", "FROM subnetwork"}, "subnetwork": {"TO network"}, "sg-rule-emma-management": {"TO security-group"},
+	}
+	if len(body.Products) != 7 || fmt.Sprint(links) != fmt.Sprint(want) {
+		t.Errorf("%d lines, links %v\nwant %v", len(body.Products), links, want)
+	}
+	// The resolutions were asked about the machine, then the machine and its volume.
+	cfg := gw.Requests("POST", "{scope}/configuration-resolutions")
+	prq := gw.Requests("POST", "{scope}/prerequisite-resolutions")
+	if len(cfg) != 1 || len(prq) != 1 || !strings.Contains(cfg[0].Body, `"mode":"FIXED"`) ||
+		!strings.Contains(prq[0].Body, `"productKey":"volume"`) || strings.Contains(prq[0].Body, "<required") {
+		t.Errorf("resolutions:\n%v\n%v", cfg, prq)
 	}
 }
+
+// TestTemplateSet sets the machine's values before the platform resolves
+// the rest, and the other lines' values after.
+func TestTemplateSet(t *testing.T) {
+	h, gw := commerce(t)
+	r := h.run("product", "template", "virtual-machine", "--provider", "AWS", "--location", "af-south-1", "-o", "json",
+		"--set", "products[virtual-machine].attributes.cpuCount=2", "--set", "products[0].attributes.customerKey=\"7\"",
+		"--set", "products[*].attributes.providerAccountId=acc-1", "--set", "products[subnet].attributes.cidr=10.0.0.0/24")
+	if r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.err)
+	}
+	var f struct {
+		Products []struct {
+			ProductKey string         `json:"productKey"`
+			Attributes map[string]any `json:"attributes"`
+		} `json:"products"`
+	}
+	mustJSONOut(t, r.out, &f)
+	if a := f.Products[0].Attributes; a["cpuCount"] != 2.0 || a["customerKey"] != "7" || a["providerAccountId"] != "acc-1" {
+		t.Errorf("machine %v", a)
+	}
+	for _, p := range f.Products {
+		if v, ok := p.Attributes["providerAccountId"]; ok && v != "acc-1" {
+			t.Errorf("%s providerAccountId %v", p.ProductKey, v)
+		}
+		if p.ProductKey == "subnet" && p.Attributes["cidr"] != "10.0.0.0/24" {
+			t.Errorf("subnet %v", p.Attributes)
+		}
+	}
+	// Only the machine's values went to the platform.
+	body := gw.Requests("POST", "{scope}/configuration-resolutions")[0].Body
+	if !strings.Contains(body, `"attributeKey":"cpuCount"`) || strings.Contains(body, "10.0.0.0/24") {
+		t.Errorf("configuration request %s", body)
+	}
+	for _, tc := range []struct{ set, want string }{
+		{"name=x", "a template takes products[LINE].attributes.KEY=VALUE"},
+		{"products[0].attributes", "want PATH=VALUE"},
+		{"products[0=1", "unclosed ["},
+		{"products[0].attributes.a=[x", "is not a YAML value"},
+		{"products[9].attributes.a=1", "the file has 7 line(s)"},
+		{"products[nosuch].attributes.a=1", `no line of productKey "nosuch"`},
+		{"products[*].attributes.nosuch=1", "no line has attributes.nosuch"},
+	} {
+		h, _ := commerce(t)
+		r := h.run("product", "template", "virtual-machine", "--set", tc.set)
+		if r.code != exitcode.Usage || !strings.Contains(r.err, tc.want) {
+			t.Errorf("--set %s: %d %s", tc.set, r.code, r.err)
+		}
+	}
+}
+
+// TestTemplateUse reuses running instances instead of lines.
+func TestTemplateUse(t *testing.T) {
+	const subnet = "00000000-0000-4000-8000-0000000007f0"
+	subnetInstance := testutil.Reply(200, `{"instance":{"productInstanceId":"`+subnet+`","productKey":"subnet",`+
+		`"nodeVersionId":"00000000-0000-4000-8000-0000000007f1","status":"ACTIVE","parentLinks":[],`+
+		`"projectGroupId":"22222222-2222-4222-8222-222222222222"}}`)
+	h, gw := commerce(t)
+	gw.On("GET", "{scope}/product-instances/"+subnet, subnetInstance)
+	r := h.run("product", "template", "virtual-machine", "--provider", "AWS", "--location", "af-south-1", "--use", "subnet="+subnet)
+	if r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.err)
+	}
+	golden(t, "product-template-vm-use.table", r)
+
+	// The platform found a running subnet: the machine links to it.
+	h, gw = commerce(t)
+	gw.On("POST", "{scope}/prerequisite-resolutions", testutil.Reply(200, "prerequisite-resolution-vm-inventory.json"))
+	r = h.run("product", "template", "virtual-machine", "--provider", "AWS", "--location", "af-south-1")
+	if r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.err)
+	}
+	golden(t, "product-template-vm-reused.table", r)
+	// --use picks another one.
+	h, gw = commerce(t)
+	gw.On("POST", "{scope}/prerequisite-resolutions", testutil.Reply(200, "prerequisite-resolution-vm-inventory.json"))
+	other := "00000000-0000-4000-8000-0000000007f2"
+	gw.On("GET", "{scope}/product-instances/"+other, testutil.Reply(200, strings.Replace(
+		`{"instance":{"productInstanceId":"X","productKey":"subnet","nodeVersionId":"00000000-0000-4000-8000-0000000007f1",`+
+			`"status":"ACTIVE","parentLinks":[],"projectGroupId":"22222222-2222-4222-8222-222222222222"}}`, "X", other, 1)))
+	r = h.run("product", "template", "virtual-machine", "--provider", "AWS", "--location", "af-south-1", "--use", "subnet="+other, "-o", "json")
+	if r.code != 0 || !strings.Contains(r.out, `"counterpartProductInstanceId": "`+other+`"`) || strings.Contains(r.out, subnet) {
+		t.Errorf("%d %s %s", r.code, r.out, r.err)
+	}
+
+	for _, tc := range []struct {
+		use  []string
+		code int
+		want string
+	}{
+		{[]string{"subnet"}, exitcode.Usage, "want KEY=INSTANCE_ID"},
+		{[]string{"subnet=nope"}, exitcode.Usage, "want KEY=INSTANCE_ID"},
+		{[]string{"subnet=" + subnet, "subnet=" + subnet}, exitcode.Usage, "--use subnet given twice"},
+		{[]string{"subnet=" + testutil.NetworkID}, exitcode.Usage, "that instance is a network, not a subnet"},
+		{[]string{"volume=" + subnet}, exitcode.Usage, "a volume is created with products[0] and cannot be reused"},
+		{[]string{"vpn=" + subnet}, exitcode.Usage, "the topology has no line of vpn; its lines: volume, security-group"},
+		{[]string{"subnet=" + VMIDForUse}, exitcode.APIRefusal, ""},
+	} {
+		h, gw := commerce(t)
+		gw.On("GET", "{scope}/product-instances/"+subnet, testutil.Reply(200, strings.Replace(
+			`{"instance":{"productInstanceId":"`+subnet+`","productKey":"KEY","nodeVersionId":"00000000-0000-4000-8000-0000000007f1",`+
+				`"status":"ACTIVE","parentLinks":[],"projectGroupId":"22222222-2222-4222-8222-222222222222"}}`, "KEY",
+			strings.Split(tc.use[0], "=")[0], 1)))
+		gw.On("GET", "{scope}/product-instances/"+VMIDForUse, testutil.Reply(404, `{"code":"NOT_FOUND","message":"no such instance"}`))
+		args := []string{"product", "template", "virtual-machine"}
+		for _, u := range tc.use {
+			args = append(args, "--use", u)
+		}
+		if r := h.run(args...); r.code != tc.code || !strings.Contains(r.err, tc.want) {
+			t.Errorf("--use %v: %d %s", tc.use, r.code, r.err)
+		}
+	}
+	// A product that needs nothing has nothing to reuse.
+	h, gw = commerce(t)
+	gw.On("GET", "{scope}/product-instances/"+subnet, subnetInstance)
+	if r := h.run("product", "template", "network", "--use", "subnet="+subnet); r.code != exitcode.Usage || !strings.Contains(r.err, "network needs no other product") {
+		t.Errorf("network: %d %s", r.code, r.err)
+	}
+}
+
+// VMIDForUse is an instance the fake gateway does not know.
+const VMIDForUse = "00000000-0000-4000-8000-0000000007ff"
 
 // TestPlanFileFromStdin reads the plan file from stdin with -f -.
 func TestPlanFileFromStdin(t *testing.T) {
@@ -416,6 +587,9 @@ func TestCommands_APIRefusals(t *testing.T) {
 		{[2]string{"GET", "/v2/products/virtual-machine"}, []string{"product", "template", "virtual-machine"}},
 		{[2]string{"GET", "/v2/orderable-locations"}, []string{"product", "template", "virtual-machine", "--provider", "AWS", "--location", "af-south-1"}},
 		{[2]string{"GET", "/v2/orderable-templates"}, []string{"product", "template", "virtual-machine", "--provider", "AWS", "--location", "af-south-1"}},
+		{[2]string{"POST", "{scope}/configuration-resolutions"}, []string{"product", "template", "virtual-machine"}},
+		{[2]string{"POST", "{scope}/prerequisite-resolutions"}, []string{"product", "template", "virtual-machine"}},
+		{[2]string{"GET", "/v2/products/volume"}, []string{"product", "template", "virtual-machine"}},
 		{[2]string{"POST", "{scope}/deployment-plan-checks"}, []string{"plan", "check", "-f", netFile}},
 		{[2]string{"POST", "{scope}/deployment-plans"}, []string{"plan", "create", "-f", netFile}},
 		{[2]string{"POST", "{scope}/deployment-plans"}, []string{"apply", "-f", netFile, "--yes"}},
@@ -546,5 +720,12 @@ func TestShapeAttributes(t *testing.T) {
 	}
 	if got := shapeAttributes(d); len(got) != maxShapeAttributes || got[0] != "n0" {
 		t.Errorf("capped: %v", got)
+	}
+}
+
+func mustJSONOut(t *testing.T, s string, v any) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(s), v); err != nil {
+		t.Fatalf("%v: %s", err, s)
 	}
 }
