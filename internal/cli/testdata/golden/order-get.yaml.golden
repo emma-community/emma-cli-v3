@@ -1,0 +1,18 @@
+exit: 0
+--- stdout
+createdAt: "2026-11-30T18:04:02.094756Z"
+createdBy:
+  userUid: 00000000-0000-4000-8000-00000000010b
+deploymentPlanId: 00000000-0000-4000-8000-00000000010c
+finishedAt: "2026-11-30T18:04:05.234429Z"
+name: sdk-b5-live
+orderId: 00000000-0000-4000-8000-000000000109
+orderType: create
+resources:
+  - count: 1
+    productKey: network
+source: PLAN
+stage: DONE
+status: completed
+updatedAt: "2026-11-30T18:04:05.234429Z"
+--- stderr

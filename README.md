@@ -10,8 +10,8 @@ API** (`/external/v2`), built on
 ([`emma-cli`](https://github.com/emma-community/emma-cli)) drives the legacy API
 and stays separate; the two do not share a config file.
 
-It covers login, contexts, `whoami`, the product catalogue, deployment plans
-and `apply`. Orders, product instances and presets arrive next.
+It covers login, contexts, `whoami`, the product catalogue, deployment plans,
+`apply`, orders, product instances with their day-2 operations, and presets.
 
 ## Install from source
 
@@ -97,6 +97,19 @@ With both credential variables set, no config file is needed at all.
 | `emma plan delete ID` | delete a plan (asks; `--yes` without a terminal) |
 | `emma plan order ID` | order a saved plan (asks; `--projection-token`, `--wait`, `--timeout`) |
 | `emma apply -f FILE` | create the plan, show it, ask, order (`--yes`, `--wait`, `--timeout`, `--dry-run`) |
+| `emma order list` | the project's orders, newest first (`--stage`, `--source`, `--plan`, `--query`, `--page`, `--size`) |
+| `emma order get ID` | an order's status, stage, failure reason, steps and resources |
+| `emma order changes ID` | what an order did to each product instance (created, status before/after, changed fields) |
+| `emma order wait ID` | wait until an order completes or fails (`--timeout`, default `30m`) |
+| `emma instance list` | product instances of every product (`--product KEY`, `--status`, `--tag`, `--page`, `--size`) |
+| `emma instance get ID` | one instance: product, name, record status, a machine's state, attributes |
+| `emma instance operations ID` | the operations it offers, each eligible or not and why |
+| `emma instance pause\|resume\|reboot ID` | a day-2 order (`--wait`, `--timeout`); under `--wait` also checks the instance's state |
+| `emma instance delete ID` | order its deletion (asks; `--yes` without a terminal; `--wait`, `--timeout`) |
+| `emma preset list` | presets (`--type`, `--status`, `--key`, `--page`, `--size`) |
+| `emma preset get ID` | a preset and its definition |
+| `emma preset create -f FILE` | save a preset from a YAML or JSON file |
+| `emma preset delete ID` | delete a preset (asks; `--yes` without a terminal) |
 
 Commands that read a plan file take `-f FILE` (`-` for stdin) and `--set
 PATH=VALUE` (repeatable). Global flags: `-o table|json|yaml|name` (default `table`), `--context NAME`,
@@ -127,6 +140,64 @@ Writes return the order at once. `--wait` polls it until it completes (exit
 0), fails (3) or `--timeout` (default `30m`) passes while it runs (4); it
 behaves the same with or without a terminal. Exit 5 means the order may or
 may not have been placed: check before ordering again.
+
+## Orders, instances and day-2 operations
+
+Everything an order made is a **product instance**, whatever the product:
+`emma instance list --product virtual-machine` lists machines, `--product
+network` networks. `STATUS` is the inventory record's status (`ACTIVE`,
+`BUSY`, `DEGRADED`, `DELETING`, …); `STATE` is a machine's operational state
+(`POWERED_ON`, `POWERED_OFF`, …), which only machines carry.
+
+`instance pause`, `resume`, `reboot` and `delete` each place an inline order
+and return it at once (`-o json`: `{action, order}`). Check `emma instance
+operations ID` first: an operation the instance offers as not eligible is
+refused (exit 2), and `WRONG_PRODUCT_STATE` names the state it needs.
+`delete` asks first; if the instance does not exist, nothing is ordered and it
+exits 2.
+
+With `--wait` the command polls the order like `emma order wait` and prints
+`{action, order, progress}`. Order fulfilment can report an operation that
+worked as `failed` (OFS #349), so `pause`, `resume` and `reboot` then also read
+the instance and give it up to a minute to reach the state the operation aims
+at, adding `instance`, `instanceState` `{state, target, reached}` and, when the
+two disagree, `warning`:
+
+| Operation | Target state |
+|---|---|
+| `pause` | `POWERED_OFF`, `SUSPENDED` (machine) or `PAUSED` (record) |
+| `resume`, `reboot` | `POWERED_ON` (machine), or `ACTIVE` for an instance without a machine state |
+
+| Order | Instance | Exit |
+|---|---|---|
+| completed | in the target state | 0 |
+| failed | in the target state | 0, with a warning on stderr and in `warning` |
+| failed | not in it | 3, `ORDER_FAILED` |
+| completed | not in it | 3, `INSTANCE_NOT_IN_TARGET_STATE` (`details`: order status, state, target) |
+| either | could not be read | the order's own outcome, with a warning |
+
+A `--wait` that times out exits 4 and names the order: follow it with `emma
+order wait ID` (or read it with `emma order get ID`); never order again.
+
+### Presets
+
+`emma preset create -f FILE` takes the SDK's preset request as YAML or JSON
+(unknown fields are an error). Without `scopeLevel` and `scopeId` the preset is
+placed in your project; a product line without `ephemeralId` gets one. Each
+line pins its catalogue version: `productId` and `nodeVersionIds` come from
+`emma product get KEY -o json`.
+
+```yaml
+presetKey: my-network
+presetType: ORDER_TEMPLATE
+name: My network
+definition:
+  products:
+    - productKey: network
+      scopeType: project
+      productId: …
+      nodeVersionIds: [ … ]
+```
 
 ### Plan files
 
@@ -212,7 +283,7 @@ error code or the CLI's (`USAGE`, `AUTH`, `TIMEOUT`, `OUTCOME_UNKNOWN`,
 | 0 | success; an order completed |
 | 1 | usage or validation error, a prompt refused without a terminal, or a local failure (config file) |
 | 2 | the API refused the request (4xx other than 401/403) |
-| 3 | an order ended `failed`, `partial_failure` or `accept_failed` |
+| 3 | an order ended `failed`, `partial_failure` or `accept_failed`, or a day-2 order completed but the instance is not in its target state |
 | 4 | timeout while an order (or resource) was still running; it may still finish |
 | 5 | outcome unknown: an order may or may not have been placed, or the API gave no usable answer (5xx, network) |
 | 6 | authentication or permission: no or wrong credentials, HTTP 401/403 |
@@ -229,19 +300,75 @@ instead, with exit 1 and the flag to pass: `--yes` for confirmations,
 
 ## From v2
 
+v2 named a command per resource kind; v3 has one set of commands for every
+product (`instance …`, by product key) and creates and changes everything
+through a deployment plan. There are no `vm` or `spot` aliases. Of v2's 66
+commands, 43 have a v3 command, 16 are done through a plan file (`plan
+check`/`apply`), and 7 have no v3 equivalent yet (marked **none**:
+`provider accelerator-list`, `sg instance-list` and the five `sshkey`
+commands). Of the `vm`/`spot actions`, `rename` and `transfer` have none
+either, nor does `--watch`.
+
 | v2 (`emma-cli`) | v3 |
 |---|---|
 | `~/.emma/config.yaml` | `~/.emma/v3/config.yaml` |
-| `emma auth login --client-id --client-secret` | same, plus `--contour`, `--client-secret-stdin` |
-| `emma auth whoami` | `emma whoami` |
 | `-o table\|json\|yaml\|wide` | `-o table\|json\|yaml\|name` |
-| `emma vm …`, `emma spot …`, `emma k8s …` | product instances, arriving with the nouns; no `vm` aliases |
+| `emma auth login --client-id --client-secret` | `emma auth login`, plus `--contour`, `--client-secret-stdin` |
+| `emma auth logout` | `emma auth logout` |
+| `emma auth whoami` | `emma whoami` |
+| `emma config set-context NAME` | `emma auth login --context NAME` (checks the credentials), `emma config set` |
+| `emma config get-contexts` | `emma config get-contexts` |
+| `emma config use-context NAME` | `emma config use-context NAME` |
+| `emma config delete-context NAME` | `emma auth logout --context NAME` |
+| `emma config vm-configs` | `emma product shapes virtual-machine` |
+| `emma config spot-configs` | `emma product shapes virtual-machine --where spot=true` |
+| `emma config k8s-configs` | `emma product shapes kubernetes-node-group` |
+| `emma config volume-configs` | `emma product shapes data-volume` |
 | `emma provider list` | `emma product list`: v3 lists what can be ordered, not providers |
-| `emma vm vm-configs`, `emma volume volume-configs` | `emma product shapes virtual-machine`, `emma product shapes data-volume` |
-| `emma provider datacenter-list`, `location-list`, `os-list` | `emma product template KEY --provider P --location L [--template ID]` picks and checks them |
+| `emma provider location-list`, `datacenter-list`, `os-list` | `emma product template KEY --provider P --location L [--template ID]` picks and checks them |
+| `emma provider accelerator-list` | **none** |
+| `emma vm list` | `emma instance list --product virtual-machine` |
+| `emma vm get --id` | `emma instance get ID` |
 | `emma vm create --name … --vcpu …` | `emma product template virtual-machine … > vm.yaml`, then `emma apply -f vm.yaml --set …` |
+| `emma vm delete --id` | `emma instance delete ID` |
+| `emma vm actions --action start` | `emma instance resume ID` |
+| `emma vm actions --action shutdown` | `emma instance pause ID` |
+| `emma vm actions --action reboot` | `emma instance reboot ID` |
+| `emma vm actions --action clone` | a plan line with `operationType: CLONE` and `productInstanceId` |
+| `emma vm actions --action rename` | **none** (the SDK's `Instances().Patch` renames; no CLI command yet) |
+| `emma vm actions --action transfer` | **none** |
+| `emma vm wait --state` | `--wait` on the command that ordered, or `emma order wait ID` |
+| `emma vm list --watch` | **none** |
+| `emma spot list` | `emma instance list --product virtual-machine` (a spot machine has `spot: true`) |
+| `emma spot get`, `delete` | `emma instance get ID`, `emma instance delete ID` |
+| `emma spot create` | `emma apply -f vm.yaml --set 'products[0].attributes.spot=true'` |
+| `emma spot actions` | `emma instance pause\|resume\|reboot ID` |
+| `emma spot wait` | `--wait`, or `emma order wait ID` |
+| `emma k8s list`, `get` | `emma instance list --product kubernetes-cluster`, `emma instance get ID` |
+| `emma k8s create` | `emma product template kubernetes-cluster`, then `emma apply -f FILE` |
+| `emma k8s edit` | a plan line with `productInstanceId` and the changed attributes (node groups are `kubernetes-node-group` instances) |
+| `emma k8s delete` | `emma instance delete ID` |
+| `emma volume list`, `get` | `emma instance list --product data-volume`, `emma instance get ID` |
+| `emma volume create` | `emma product template data-volume`, then `emma apply -f FILE` |
+| `emma volume delete` | `emma instance delete ID` |
+| `emma volume attach`, `detach` | a plan line with `links` / `linkOperations` to the machine |
+| `emma sg list`, `get` | `emma instance list --product security-group`, `emma instance get ID` |
+| `emma sg create`, `update` | a plan of `security-group` and `sg-rule-*` lines (`emma product template security-group`) |
+| `emma sg delete` | `emma instance delete ID` |
+| `emma sg instance-add` | a plan line linking the machine to the security group (`links`) |
+| `emma sg instance-list` | **none** (an instance's links are in `emma instance operations ID -o json`) |
+| `emma sshkey list`, `get`, `create`, `update`, `delete` | **none**: SSH keys are not a product; a machine names its key in `customerKey` |
+| `emma subnet list`, `get` | `emma instance list --product subnet`, `emma instance get ID` |
+| `emma subnet create`, `edit` | a plan of a `subnet` line (`emma product template subnet`); an edit names `productInstanceId` |
+| `emma subnet delete` | `emma instance delete ID` |
+| `emma mcn list` | `emma instance list --product connection` (and `connectivity-center`, `vpc-peering`) |
+| `emma mcn enable-network`, `disable-network`, `cloud-connect`, `cross-connect` | a plan of `connection`, `connectivity-center` or `vpc-peering` lines |
+| `emma workflow list` | `emma preset list --type WORKFLOW` |
+| `emma workflow create` | `emma preset create -f FILE` with `presetType: WORKFLOW` |
+| `emma workflow delete` | `emma preset delete ID` |
+| `emma completion`, `emma version` | the same |
 | (no dry run) | `emma plan check -f FILE`, or `emma apply --dry-run` |
-| `emma vm create` then `emma vm wait` | `emma apply -f FILE --wait` |
+| (no order history) | `emma order list`, `emma order get ID`, `emma order changes ID` |
 
 ## Development
 

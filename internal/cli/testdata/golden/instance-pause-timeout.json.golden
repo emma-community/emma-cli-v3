@@ -1,0 +1,40 @@
+exit: 4
+--- stdout
+{
+  "action": "PAUSE",
+  "order": {
+    "orderId": "00000000-0000-4000-8000-000000000202",
+    "productInstances": [
+      {
+        "action": "UPDATE",
+        "productInstanceId": "00000000-0000-4000-8000-000000000201"
+      }
+    ],
+    "status": "ACCEPTED"
+  },
+  "progress": {
+    "createdAt": "2026-11-30T18:04:02.094756Z",
+    "createdBy": {
+      "userUid": "00000000-0000-4000-8000-00000000010b"
+    },
+    "orderId": "00000000-0000-4000-8000-000000000202",
+    "orderType": "operate",
+    "resources": [
+      {
+        "count": 1,
+        "productKey": "virtual-machine"
+      }
+    ],
+    "source": "API",
+    "stage": "DEPLOYING",
+    "status": "provisioning",
+    "updatedAt": "2026-11-30T18:04:05.234429Z"
+  }
+}
+--- stderr
+{
+  "error": "order 00000000-0000-4000-8000-000000000202 is still provisioning after 40ms; it may still finish, so do not order again: follow it with `emma order wait 00000000-0000-4000-8000-000000000202` or `emma order get 00000000-0000-4000-8000-000000000202`: emma: waiting for order 00000000-0000-4000-8000-000000000202: context deadline exceeded",
+  "status": null,
+  "code": "TIMEOUT",
+  "details": null
+}

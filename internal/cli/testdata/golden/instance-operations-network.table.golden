@@ -1,0 +1,5 @@
+exit: 0
+--- stdout
+OPERATION   ELIGIBLE   IMMEDIATE   REVERSIBILITY   REASON
+DELETE      yes        no          DESTRUCTIVE     -
+--- stderr

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -37,6 +38,9 @@ type App struct {
 	randSuffix func() string
 	// waitOptions tunes how an order is polled (tests poll faster).
 	waitOptions emma.WaitOptions
+	// settleWindow, when set, replaces how long a day-2 operation under
+	// --wait gives the instance to reach its target state (tests).
+	settleWindow time.Duration
 
 	configFlag  string
 	contextFlag string
@@ -113,7 +117,7 @@ Every command takes -o json for programs; exit codes are a contract
 	_ = root.RegisterFlagCompletionFunc("context", completion.ContextNames(a.loadConfig, -1))
 
 	root.AddCommand(a.authCmd(), a.configCmd(), a.whoamiCmd(), a.versionCmd(), a.completionCmd(),
-		a.productCmd(), a.planCmd(), a.applyCmd())
+		a.productCmd(), a.planCmd(), a.applyCmd(), a.orderCmd(), a.instanceCmd(), a.presetCmd())
 	return root
 }
 

@@ -1,0 +1,4 @@
+exit: 2
+--- stdout
+--- stderr
+Error: emma: GET /external/v2/presets/00000000-0000-4000-8000-00000000010e: HTTP 404 NOT_FOUND: Preset not found

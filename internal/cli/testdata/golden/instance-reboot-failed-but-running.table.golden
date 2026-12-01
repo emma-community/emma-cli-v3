@@ -1,0 +1,12 @@
+exit: 0
+--- stdout
+Instance:   00000000-0000-4000-8000-000000000201 UPDATE
+Order:      00000000-0000-4000-8000-000000000202 (reboot)
+Status:     failed
+Stage:      ATTENTION
+Reason:     provider reported the stop as failed
+State:      POWERED_ON (target POWERED_ON or ACTIVE)
+--- stderr
+Waiting for order 00000000-0000-4000-8000-000000000202 (at most 30m0s)…
+Checking that instance 00000000-0000-4000-8000-000000000201 is POWERED_ON or ACTIVE…
+Warning: order 00000000-0000-4000-8000-000000000202 ended with status failed, but instance 00000000-0000-4000-8000-000000000201 is POWERED_ON, the state reboot aims at: the reboot took effect (order fulfilment can report an operation that worked as failed)

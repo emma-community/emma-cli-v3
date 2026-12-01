@@ -6,7 +6,9 @@
 //	1  Usage         bad flags or arguments, invalid input, a refused prompt
 //	                 without a terminal, or a local failure (config file)
 //	2  APIRefusal    the API refused the request with a 4xx (not 401/403)
-//	3  OrderFailed   an order ended failed, partial_failure or accept_failed
+//	3  OrderFailed   an order ended failed, partial_failure or accept_failed,
+//	                 or it completed but its instance is not in the state it
+//	                 aimed at
 //	4  Timeout       the wait ended while the order (or resource) was still
 //	                 running; it may still finish
 //	5  Unknown       the outcome is unknown: an order may or may not have been
@@ -67,6 +69,20 @@ type RefusedError struct {
 // Error returns the message.
 func (e *RefusedError) Error() string { return e.Msg }
 
+// StateError is an order that completed while the product instance it acted
+// on is not in the state the order aimed at, for example a pause that
+// completed on a machine that still runs. It exits [OrderFailed]; Code
+// names the reason (for example "INSTANCE_NOT_IN_TARGET_STATE") and Details
+// carry both states.
+type StateError struct {
+	Code    string
+	Msg     string
+	Details any
+}
+
+// Error returns the message.
+func (e *StateError) Error() string { return e.Msg }
+
 // AuthError is a local authentication failure, such as no credentials at all.
 type AuthError struct{ Err error }
 
@@ -88,7 +104,7 @@ func Of(err error) int {
 		errors.Is(err, emma.ErrPossiblyPlaced),
 		errors.Is(err, emma.ErrReplayConflict):
 		return Unknown
-	case errors.Is(err, emma.ErrOrderFailed):
+	case errors.Is(err, emma.ErrOrderFailed), errors.As(err, new(*StateError)):
 		return OrderFailed
 	case errors.Is(err, context.DeadlineExceeded):
 		return Timeout
@@ -173,9 +189,12 @@ func Describe(err error) Report {
 	var failed *emma.OrderFailedError
 	var apiErr *emma.APIError
 	var refused *RefusedError
+	var state *StateError
 	switch {
 	case errors.As(err, &refused):
 		r.Code, r.Details = refused.Code, refused.Details
+	case errors.As(err, &state):
+		r.Code, r.Details = state.Code, state.Details
 	case errors.As(err, &placement):
 		d := map[string]any{"idempotencyKey": placement.IdempotencyKey.String()}
 		if placement.Outcome != nil {

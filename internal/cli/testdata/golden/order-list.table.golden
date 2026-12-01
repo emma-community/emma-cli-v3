@@ -1,0 +1,9 @@
+exit: 0
+--- stdout
+ID                                     NAME                                         STATUS      STAGE       TYPE     SOURCE      CREATED
+00000000-0000-4000-8000-000000000100   Delete network-calm-delta-priv and 11 more   completed   DONE        delete   INVENTORY   2026-11-26T21:40:32Z
+00000000-0000-4000-8000-000000000102   retest-1126b-hetzner-private                 completed   DONE        create   PLAN        2026-11-26T21:39:46Z
+00000000-0000-4000-8000-000000000104   retest-1126b-nebius                          failed      ATTENTION   create   PLAN        2026-11-26T21:37:44Z
+00000000-0000-4000-8000-000000000106   retest-1126b-hetzner                         completed   DONE        create   PLAN        2026-11-26T21:37:43Z
+00000000-0000-4000-8000-000000000108   Delete network-misty-birch and 4 more        completed   DONE        delete   INVENTORY   2026-11-26T14:36:38Z
+--- stderr

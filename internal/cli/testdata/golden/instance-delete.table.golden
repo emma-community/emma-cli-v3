@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+Instance:   00000000-0000-4000-8000-00000000010a DELETE
+Order:      00000000-0000-4000-8000-00000000012a (delete)
+Status:     ACCEPTED
+--- stderr

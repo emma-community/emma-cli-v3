@@ -39,6 +39,14 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParseDocument(t *testing.T) {
+	for bad, want := range map[string]string{"": "preset file: empty", "- a\n": "preset file: not a mapping", "a: [": "preset file: yaml"} {
+		if _, err := ParseDocument([]byte(bad), "preset file"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %s", bad, err, want)
+		}
+	}
+}
+
 func TestRead_Error(t *testing.T) {
 	if _, err := Read(errReader{}); err == nil || !strings.Contains(err.Error(), "reading the plan file") {
 		t.Errorf("err %v", err)

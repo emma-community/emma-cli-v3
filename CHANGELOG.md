@@ -30,3 +30,19 @@ Scaffold on `emma-go-sdk-v3` v0.1.0.
   with a re-confirmation on 409 that `--yes` never skips; `--wait` and
   `--timeout` with exit codes 0, 3, 4 and 5; `apply --dry-run`.
 - JSON output no longer HTML-escapes `<`, `>` and `&`.
+- `emma order list|get|changes|wait`: the project's orders (`--stage`,
+  `--source`, `--plan`, `--query`), an order's progress, what it did to each
+  product instance, and waiting with exit codes 0, 3, 4 and 5.
+- `emma instance list|get|operations`: product instances of every product
+  (`--product KEY`, `--status`, `--tag`), a machine's operational state,
+  operations with eligibility and reasons.
+- `emma instance pause|resume|reboot|delete ID` with `--wait`/`--timeout`:
+  inline day-2 orders; `delete` asks (`--yes` without a terminal) and exits 2
+  when the instance is already gone. Under `--wait`, pause, resume and reboot
+  also check the instance's state (OFS #349): a failed order whose instance
+  reached the target state exits 0 with a warning; a completed order whose
+  instance did not exits 3 with `INSTANCE_NOT_IN_TARGET_STATE`.
+- `emma preset list|get|create -f FILE|delete`.
+- A `--wait` that times out now names `emma order wait ID` and
+  `emma order get ID` to follow the order.
+- README: the complete v2 → v3 command mapping.

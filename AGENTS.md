@@ -12,8 +12,8 @@ Rules for scripts and AI agents that run the `emma` CLI.
   | 0 | done |
   | 1 | fix the command line (the message names the flag); do not retry as is |
   | 2 | the API refused: read `code` and `details` from stderr, change the request |
-  | 3 | the order failed: read `details.statusReason`; nothing to retry blindly |
-  | 4 | still running: wait again or read its status later; do not re-order |
+  | 3 | the order failed (`code` `ORDER_FAILED`: read `details.statusReason`), or a day-2 order completed but the instance is not in its target state (`INSTANCE_NOT_IN_TARGET_STATE`: read `details.state`); nothing to retry blindly |
+  | 4 | still running: `emma order wait ID` again, or `emma order get ID` later; do not re-order |
   | 5 | outcome unknown: check (orders list, `details.idempotencyKey`) before acting again |
   | 6 | credentials or permission: stop and tell the user; retrying will not help |
 
@@ -27,7 +27,8 @@ Rules for scripts and AI agents that run the `emma` CLI.
 Without a terminal on stdin the CLI never asks. Whatever would ask exits 1
 and names the flag:
 
-- confirmations (`apply`, `plan order`, `plan delete`, `auth logout`) → `--yes`
+- confirmations (`apply`, `plan order`, `plan delete`, `instance delete`,
+  `preset delete`, `auth logout`) → `--yes`
 - the client secret → `--client-secret-stdin` (pipe it) or `--client-secret`
 
 ## Credentials
@@ -99,6 +100,66 @@ emma apply -f vm.yaml --set … --yes --wait --timeout 30m -o json
 plan=$(emma plan create -f vm.yaml -o json)          # price under .projection.costDelta
 id=$(jq -r .planId <<<"$plan"); token=$(jq -r .projectionToken <<<"$plan")
 emma plan order "$id" --projection-token "$token" --yes --wait -o json
+```
+
+### Find an instance, check what it allows, reboot it
+
+```sh
+# 1. Find it: every product is an instance; filter by product key.
+emma instance list --product virtual-machine -o json \
+  | jq -r '.items[] | select(.attributes[]? | .attributeKey == "name" and .value == "web-1") | .productInstanceId'
+
+# 2. What may be done now? Go on only if REBOOT has isEligible true;
+#    else ineligibilityReason says why (UNSETTLED_STATUS: wait and re-check;
+#    WRONG_PRODUCT_STATE: requiredProductState names the state it needs).
+emma instance operations "$id" -o json | jq '.operations[] | select(.operationType == "REBOOT")'
+
+# 3. Reboot and wait. Branch on the exit code:
+emma instance reboot "$id" --wait --timeout 15m -o json
+#    0: done. stdout {action, order, progress, instance, instanceState}; if
+#       .warning is set, the order said failed but the machine is POWERED_ON:
+#       the reboot took effect (OFS #349), do not reboot again.
+#    3: ORDER_FAILED (the machine is not POWERED_ON) or
+#       INSTANCE_NOT_IN_TARGET_STATE (the order completed, the machine is not
+#       POWERED_ON): read stderr .details; tell the user.
+#    4: still running: `emma order wait <order id from stdout> -o json`.
+```
+
+`pause` aims at `POWERED_OFF` (or `SUSPENDED`/`PAUSED`), `resume` and
+`reboot` at `POWERED_ON`. Without `--wait` the commands return the order at
+once (`{action, order}`).
+
+### Delete an instance
+
+```sh
+emma instance delete "$id" --yes --wait -o json
+#   0: deleted. 2 with code NOT_FOUND: it did not exist; nothing was ordered.
+#   1 without --yes: the CLI never asks without a terminal.
+```
+
+### Follow an order
+
+```sh
+emma order wait "$order" --timeout 30m -o json   # stdout: the order's progress
+case $? in
+  0) ;;                                            # completed
+  3) ;;                                            # failed: stderr .details.statusReason
+  4) ;;                                            # still running: wait again later, never re-order
+  5) ;;                                            # no usable answer (5xx, network): retry the wait
+esac
+emma order changes "$order" -o json                # what it did to each instance
+emma order list --stage ATTENTION -o json          # the project's failed orders
+```
+
+`order wait` and `order get` only read: they are safe to repeat.
+
+### Presets
+
+```sh
+emma product get network -o json | jq '{productId, nodeVersionId}'   # pins for the file
+emma preset create -f preset.yaml -o json       # placed in your project unless the file names a scope
+emma preset list --type ORDER_TEMPLATE -o json
+emma preset delete "$preset" --yes -o json
 ```
 
 ## Working on this repository

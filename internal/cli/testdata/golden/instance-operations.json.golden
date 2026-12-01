@@ -1,0 +1,39 @@
+exit: 0
+--- stdout
+{
+  "links": [],
+  "operations": [
+    {
+      "attributes": [],
+      "isEligible": true,
+      "isImmediate": true,
+      "operationType": "PAUSE",
+      "reversibilityClass": "REVERSIBLE"
+    },
+    {
+      "attributes": [],
+      "ineligibilityReason": "WRONG_PRODUCT_STATE",
+      "isEligible": false,
+      "isImmediate": true,
+      "operationType": "RESUME",
+      "requiredProductState": "POWERED_OFF",
+      "reversibilityClass": "REVERSIBLE"
+    },
+    {
+      "attributes": [],
+      "isEligible": true,
+      "isImmediate": true,
+      "operationType": "REBOOT",
+      "reversibilityClass": "REVERSIBLE"
+    },
+    {
+      "attributes": [],
+      "isEligible": true,
+      "isImmediate": false,
+      "operationType": "DELETE",
+      "reversibilityClass": "DESTRUCTIVE"
+    }
+  ],
+  "unmappedOperationKinds": []
+}
+--- stderr

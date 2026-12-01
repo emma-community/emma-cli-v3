@@ -1,0 +1,5 @@
+exit: 0
+--- stdout
+Deleted preset:   00000000-0000-4000-8000-00000000010e
+--- stderr
+Delete preset 00000000-0000-4000-8000-00000000010e? [y/N] 

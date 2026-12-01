@@ -39,6 +39,7 @@ func TestOf(t *testing.T) {
 		{"api 409", apiErr(409, "/v2/orders"), APIRefusal},
 		{"api 422", apiErr(422, "/v2/orders"), APIRefusal},
 		{"refused", fmt.Errorf("apply: %w", &RefusedError{Code: "PLAN_NOT_EXECUTABLE", Msg: "m"}), APIRefusal},
+		{"state", fmt.Errorf("pause: %w", &StateError{Code: "INSTANCE_NOT_IN_TARGET_STATE", Msg: "m"}), OrderFailed},
 		{"order failed", failed, OrderFailed},
 		{"order failed sentinel", fmt.Errorf("x: %w", emma.ErrOrderFailed), OrderFailed},
 		{"partial failure", &emma.OrderFailedError{Order: &emma.OrderProgress{Status: "PARTIAL_FAILURE"}}, OrderFailed},
@@ -103,6 +104,15 @@ func TestDescribe_Refused(t *testing.T) {
 	err := fmt.Errorf("apply: %w", &RefusedError{Code: "PLAN_NOT_EXECUTABLE", Msg: "cannot be ordered", Details: map[string]any{"planId": "p"}})
 	b, _ := json.Marshal(Describe(err))
 	want := `{"error":"apply: cannot be ordered","status":null,"code":"PLAN_NOT_EXECUTABLE","details":{"planId":"p"}}`
+	if string(b) != want {
+		t.Errorf("got  %s\nwant %s", b, want)
+	}
+}
+
+func TestDescribe_State(t *testing.T) {
+	err := fmt.Errorf("pause: %w", &StateError{Code: "INSTANCE_NOT_IN_TARGET_STATE", Msg: "still running", Details: map[string]any{"state": "POWERED_ON"}})
+	b, _ := json.Marshal(Describe(err))
+	want := `{"error":"pause: still running","status":null,"code":"INSTANCE_NOT_IN_TARGET_STATE","details":{"state":"POWERED_ON"}}`
 	if string(b) != want {
 		t.Errorf("got  %s\nwant %s", b, want)
 	}

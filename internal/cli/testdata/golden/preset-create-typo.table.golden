@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: preset file: unknown field "definition.products[0].nodeVersion"

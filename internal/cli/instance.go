@@ -1,0 +1,501 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/spf13/cobra"
+
+	emma "github.com/emma-community/emma-go-sdk-v3"
+
+	"github.com/emma-community/emma-cli-v3/internal/exitcode"
+	"github.com/emma-community/emma-cli-v3/internal/output"
+)
+
+func (a *App) instanceCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "instance",
+		Short: "List, read and operate product instances",
+		Long: `A product instance is what an order made of a product: a network, a virtual
+machine, a volume, … Every product is listed the same way; filter by product
+key (` + "`--product virtual-machine`" + `).
+
+  emma instance list [--product KEY]     the project's instances
+  emma instance get ID                   one instance and its attributes
+  emma instance operations ID            what can be done to it now, and why not
+  emma instance pause|resume|reboot ID   place a day-2 order (--wait to block)
+  emma instance delete ID                order its deletion (asks; --yes)
+
+Day-2 operations place an inline order and return it at once; --wait polls it
+like ` + "`emma order wait`" + `.`,
+	}
+	cmd.AddCommand(a.instanceListCmd(), a.instanceGetCmd(), a.instanceOperationsCmd(),
+		a.actionCmd(emma.ActionPause), a.actionCmd(emma.ActionResume), a.actionCmd(emma.ActionReboot), a.actionCmd(emma.ActionDelete))
+	return cmd
+}
+
+type instanceListFlags struct {
+	pageFlags
+	products, statuses, tags []string
+}
+
+func (a *App) instanceListCmd() *cobra.Command {
+	var f instanceListFlags
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List the product instances of your project",
+		Long: `List the product instances of your project, every product or the ones named
+with --product, grouped by product. STATUS is the inventory record's status
+(ACTIVE, BUSY, DEGRADED, DELETING, …); STATE a machine's operational state
+(POWERED_ON, POWERED_OFF, …), "-" for products that have none. Terminated
+instances are left out unless --status TERMINATED asks for them.
+
+-o json prints {items, page, size, total} of the SDK's Instance; total counts
+instances, not groups. -o name prints the instance ids. Needs READ.`,
+		Example: `  emma instance list --product virtual-machine
+  emma instance list --status ACTIVE --tag env:prod -o json`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			pr, err := f.request()
+			if err != nil {
+				return err
+			}
+			filter := emma.InstanceFilter{ProductKeys: f.products, Tags: f.tags}
+			for _, s := range upper(f.statuses) {
+				filter.Statuses = append(filter.Statuses, emma.InstanceStatus(s))
+			}
+			c, _, err := a.client(cmd.Context())
+			if err != nil {
+				return err
+			}
+			pg, err := c.Instances().List(cmd.Context(), filter, pr)
+			if err != nil {
+				return err
+			}
+			return a.render(instanceListView(pg))
+		},
+	}
+	f.bind(cmd)
+	cmd.Flags().StringSliceVar(&f.products, "product", nil, "keep instances of these product keys, e.g. virtual-machine (repeatable)")
+	cmd.Flags().StringSliceVar(&f.statuses, "status", nil, "keep instances in these statuses: PLANNED, ACTIVE, BUSY, DEGRADED, DELETING, TERMINATED (repeatable)")
+	cmd.Flags().StringArrayVar(&f.tags, "tag", nil, "keep instances carrying this tag, KEY:VALUE or KEY (repeatable; keys AND, values of one key OR)")
+	return cmd
+}
+
+func instanceListView(pg *emma.InstancePage) output.View {
+	var items []emma.Instance
+	for _, g := range pg.Content {
+		items = append(items, g.Instances...)
+	}
+	rows := make([][]string, 0, len(items))
+	names := make([]string, 0, len(items))
+	for i := range items {
+		in := &items[i]
+		rows = append(rows, []string{in.ProductInstanceId.String(), in.ProductKey, instanceName(in), string(in.Status),
+			orDash(machineState(in)), orEmpty(in.ProviderCode), timeText(in.CreatedAt)})
+		names = append(names, in.ProductInstanceId.String())
+	}
+	return output.View{
+		Data:    output.NewList(items, pg.Number, pg.Size, int64(pg.TotalElements)),
+		Headers: []string{"ID", "PRODUCT", "NAME", "STATUS", "STATE", "PROVIDER", "CREATED"}, Rows: rows, Names: names,
+	}
+}
+
+func orDash(s string, ok bool) string {
+	if !ok || s == "" {
+		return "-"
+	}
+	return s
+}
+
+// attribute returns the value of the instance's attribute key.
+func attribute(in *emma.Instance, key string) (any, bool) {
+	for _, a := range deref(in.Attributes) {
+		if a.AttributeKey == key {
+			return a.Value, true
+		}
+	}
+	return nil, false
+}
+
+func instanceName(in *emma.Instance) string {
+	if v, ok := attribute(in, "name"); ok {
+		if s, ok := v.(string); ok && s != "" {
+			return s
+		}
+	}
+	return "-"
+}
+
+// machineState is a machine's operational state: its "status" attribute
+// (POWERED_ON, POWERED_OFF, …), which State Sync writes as the provider is
+// observed. Products other than machines have none.
+func machineState(in *emma.Instance) (string, bool) {
+	v, ok := attribute(in, "status")
+	s, isString := v.(string)
+	return s, ok && isString && s != ""
+}
+
+// stateOf is the state a day-2 operation is judged by: the machine state
+// when the instance has one, else its record status.
+func stateOf(in *emma.Instance) string {
+	if s, ok := machineState(in); ok {
+		return s
+	}
+	return string(in.Status)
+}
+
+func (a *App) instanceGetCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "get ID",
+		Short: "Show a product instance",
+		Long: `Show a product instance: product, name, record status, a machine's state,
+provider, the order that created it, price and every attribute. -o json
+prints the SDK's Instance. A missing instance exits 2. Needs READ.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := parseID("instance id", args[0])
+			if err != nil {
+				return err
+			}
+			c, _, err := a.client(cmd.Context())
+			if err != nil {
+				return err
+			}
+			in, err := c.Instances().Get(cmd.Context(), id)
+			if err != nil {
+				return err
+			}
+			return a.render(instanceView(in))
+		},
+	}
+}
+
+func instanceView(in *emma.Instance) output.View {
+	var rows [][]string
+	add := func(k, v string) { rows = append(rows, []string{k, v}) }
+	add("Instance:", in.ProductInstanceId.String())
+	product := in.ProductKey
+	if in.ProductName != nil && *in.ProductName != "" {
+		product += " (" + *in.ProductName + ")"
+	}
+	add("Product:", product)
+	add("Name:", instanceName(in))
+	add("Status:", string(in.Status))
+	if s, ok := machineState(in); ok {
+		add("State:", s)
+	}
+	add("Provider:", orEmpty(in.ProviderCode))
+	add("Order:", uuidText(in.OrderId))
+	add("Created:", timeText(in.CreatedAt))
+	if p := in.CurrentPrice; p != nil && p.CurrentMonthlyAmount != nil {
+		add("Price:", fmt.Sprintf("%s %.2f/month", p.Currency, *p.CurrentMonthlyAmount))
+	}
+	for _, l := range in.ParentLinks {
+		add("Parent:", l.ParentProductInstanceId.String())
+	}
+	for _, at := range deref(in.Attributes) {
+		add("Attribute:", at.AttributeKey+" = "+valueText(at.Value))
+	}
+	return output.View{Data: in, Rows: rows, Names: []string{in.ProductInstanceId.String()}}
+}
+
+// valueText is an attribute value as compact JSON, strings bare.
+func valueText(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+	return string(b)
+}
+
+func (a *App) instanceOperationsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "operations ID",
+		Short: "Show what can be done to a product instance now",
+		Long: `List the operations a product instance offers (PAUSE, RESUME, REBOOT, DELETE,
+RESIZE, …), each with whether it is eligible now and, if not, why:
+UNSETTLED_STATUS (an order holds it: wait), WRONG_PRODUCT_STATE (it needs
+another state, named), STATE_UNKNOWN, AVAILABILITY_CONDITION_UNMET. Check it
+before pause, resume, reboot or delete. -o json prints the SDK's
+InstanceOperations; -o name the eligible operations. Needs READ.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := parseID("instance id", args[0])
+			if err != nil {
+				return err
+			}
+			c, _, err := a.client(cmd.Context())
+			if err != nil {
+				return err
+			}
+			ops, err := c.Instances().Operations(cmd.Context(), id)
+			if err != nil {
+				return err
+			}
+			return a.render(operationsView(ops))
+		},
+	}
+}
+
+func operationsView(ops *emma.InstanceOperations) output.View {
+	rows := make([][]string, 0, len(ops.Operations))
+	var names []string
+	for _, o := range ops.Operations {
+		eligible, reason := "no", "-"
+		if o.IsEligible {
+			eligible = "yes"
+			names = append(names, string(o.OperationType))
+		}
+		if o.IneligibilityReason != nil {
+			reason = string(*o.IneligibilityReason)
+			if o.RequiredProductState != nil {
+				reason += " (needs " + *o.RequiredProductState + ")"
+			}
+		}
+		immediate := "no"
+		if o.IsImmediate {
+			immediate = "yes"
+		}
+		rows = append(rows, []string{string(o.OperationType), eligible, immediate, string(o.ReversibilityClass), reason})
+	}
+	return output.View{
+		Data:    ops,
+		Headers: []string{"OPERATION", "ELIGIBLE", "IMMEDIATE", "REVERSIBILITY", "REASON"}, Rows: rows, Names: names,
+	}
+}
+
+// targetStates are the states a day-2 operation aims at: a machine's
+// operational state, or, for an instance without one, its record status.
+var targetStates = map[emma.Action][]string{
+	emma.ActionPause:  {"POWERED_OFF", "SUSPENDED", "PAUSED"},
+	emma.ActionResume: {"POWERED_ON", "ACTIVE"},
+	emma.ActionReboot: {"POWERED_ON", "ACTIVE"},
+}
+
+// defaultSettle is how long a day-2 operation under --wait gives the
+// instance to reach its target state after the order ended: State Sync
+// writes a machine's state some seconds after the provider changed it.
+const defaultSettle = time.Minute
+
+// ActionResult is what instance pause, resume, reboot and delete print: the
+// order placed and, with --wait, its last status read; for pause, resume and
+// reboot also the instance as read after the order ended, its state against
+// the target, and a warning when the two disagree but the operation took
+// effect.
+type ActionResult struct {
+	Action   emma.Action         `json:"action"`
+	Order    *emma.Order         `json:"order"`
+	Progress *emma.OrderProgress `json:"progress,omitempty"`
+	Instance *emma.Instance      `json:"instance,omitempty"`
+	State    *InstanceState      `json:"instanceState,omitempty"`
+	Warning  string              `json:"warning,omitempty"`
+}
+
+// InstanceState is an instance's state after a day-2 order, against the
+// states the operation aims at.
+type InstanceState struct {
+	State   string   `json:"state"`
+	Target  []string `json:"target"`
+	Reached bool     `json:"reached"`
+}
+
+func (r ActionResult) view() output.View {
+	var rows [][]string
+	add := func(k, v string) { rows = append(rows, []string{k, v}) }
+	for _, pi := range deref(r.Order.ProductInstances) {
+		add("Instance:", pi.ProductInstanceId.String()+" "+string(pi.Action))
+	}
+	add("Order:", r.Order.OrderId.String()+" ("+strings.ToLower(string(r.Action))+")")
+	if r.Progress != nil {
+		add("Status:", r.Progress.Status)
+		add("Stage:", string(r.Progress.Stage))
+		if r.Progress.StatusReason != nil {
+			add("Reason:", *r.Progress.StatusReason)
+		}
+	} else {
+		add("Status:", string(r.Order.Status))
+	}
+	if r.State != nil {
+		add("State:", fmt.Sprintf("%s (target %s)", r.State.State, strings.Join(r.State.Target, " or ")))
+	}
+	return output.View{Data: r, Rows: rows, Names: []string{r.Order.OrderId.String()}}
+}
+
+var actionHelp = map[emma.Action][2]string{
+	emma.ActionPause: {"Pause (stop) a product instance", `Pause a product instance: a machine is stopped (POWERED_OFF). Places an
+inline order and returns it at once. Needs OPERATE.`},
+	emma.ActionResume: {"Resume (start) a paused product instance", `Resume a paused product instance: a machine is started (POWERED_ON). Places
+an inline order and returns it at once. Needs OPERATE.`},
+	emma.ActionReboot: {"Reboot a product instance", `Reboot a product instance; a machine is POWERED_ON afterwards. Places an
+inline order and returns it at once. Needs OPERATE.`},
+	emma.ActionDelete: {"Delete a product instance", `Order the deletion of a product instance. Asks first; without a terminal pass
+--yes. The order is returned at once. If the instance does not exist (it was
+deleted already), nothing is ordered and it exits 2. Needs MANAGE.`},
+}
+
+const settleLong = `
+
+With --wait, pause, resume and reboot also read the instance after the order
+ended, and give it up to a minute to reach the state the operation aims at
+(pause: POWERED_OFF, SUSPENDED or PAUSED; resume and reboot: POWERED_ON, or
+ACTIVE for an instance without a machine state), because order fulfilment
+can report an operation that worked as failed. -o json prints {action,
+order, progress, instance, instanceState, warning}:
+
+  order failed,    instance in target state  exit 0, a warning on stderr
+  order failed,    instance not in it        exit 3 (ORDER_FAILED)
+  order completed, instance in target state  exit 0
+  order completed, instance not in it        exit 3 (INSTANCE_NOT_IN_TARGET_STATE)
+
+If the instance cannot be read after the order ended, the order's outcome
+stands and a warning says so.`
+
+func (a *App) actionCmd(action emma.Action) *cobra.Command {
+	var w waitFlags
+	verb := strings.ToLower(string(action))
+	long := actionHelp[action][1] + "\n\nCheck `emma instance operations ID` first: an ineligible operation is refused\n(exit 2)." + waitLong
+	if action != emma.ActionDelete {
+		long += settleLong
+	}
+	cmd := &cobra.Command{
+		Use:     verb + " ID",
+		Short:   actionHelp[action][0],
+		Long:    long,
+		Example: fmt.Sprintf("  emma instance %s 0b7f… --wait -o json", verb),
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return a.act(cmd.Context(), args[0], action, w)
+		},
+	}
+	w.bindWait(cmd)
+	return cmd
+}
+
+// act places a day-2 order on an instance and, with --wait, waits for it
+// and checks the instance's state.
+func (a *App) act(ctx context.Context, arg string, action emma.Action, w waitFlags) error {
+	id, err := parseID("instance id", arg)
+	if err != nil {
+		return err
+	}
+	if action == emma.ActionDelete {
+		if err := a.IO.Confirm(a.yes, fmt.Sprintf("Delete product instance %s?", id)); err != nil {
+			return err
+		}
+	}
+	c, _, err := a.client(ctx)
+	if err != nil {
+		return err
+	}
+	o, err := c.Instances().Do(ctx, id, action, emma.WithIdempotencyKey(a.newID()))
+	if errors.Is(err, emma.ErrInstanceGone) {
+		return fmt.Errorf("product instance %s does not exist in this project (deleted already?): nothing was ordered: %w", id, err)
+	}
+	if err != nil {
+		return err
+	}
+	res := ActionResult{Action: action, Order: o}
+	if !w.wait {
+		return a.render(res.view())
+	}
+	res.Progress, err = a.WaitOrder(ctx, c, o.OrderId, w.timeout)
+	if _, ok := targetStates[action]; ok && res.Progress != nil && emma.IsTerminal(res.Progress.Status) {
+		err = a.checkState(ctx, c, id, action, &res, err)
+	}
+	if rerr := a.render(res.view()); rerr != nil {
+		return errors.Join(err, rerr)
+	}
+	return err
+}
+
+// checkState reads the instance after its day-2 order ended and settles the
+// command's outcome from the order's (orderErr) and the instance's state.
+func (a *App) checkState(ctx context.Context, c *emma.Client, id uuid.UUID, action emma.Action, res *ActionResult, orderErr error) error {
+	target := targetStates[action]
+	if !a.format.Structured() {
+		_, _ = fmt.Fprintf(a.IO.Err, "Checking that instance %s is %s…\n", id, strings.Join(target, " or "))
+	}
+	in, reached, err := a.settle(ctx, c, id, target)
+	if err != nil {
+		a.warn(res, fmt.Sprintf("order %s ended with status %s, but the state of instance %s could not be read: %v", res.Order.OrderId, res.Progress.Status, id, err))
+		return orderErr
+	}
+	state := stateOf(in)
+	res.Instance, res.State = in, &InstanceState{State: state, Target: target, Reached: reached}
+	switch {
+	case reached && orderErr != nil:
+		a.warn(res, fmt.Sprintf("order %s ended with status %s, but instance %s is %s, the state %s aims at: the %s took effect "+
+			"(order fulfilment can report an operation that worked as failed)", res.Order.OrderId, res.Progress.Status, id, state,
+			strings.ToLower(string(action)), strings.ToLower(string(action))))
+		return nil //nolint:nilerr // the instance settles the outcome: the operation took effect (OFS #349)
+	case reached, orderErr != nil:
+		return orderErr
+	}
+	return &exitcode.StateError{
+		Code: "INSTANCE_NOT_IN_TARGET_STATE",
+		Msg: fmt.Sprintf("order %s completed, but instance %s is %s, not %s: check it with `emma instance get %s`",
+			res.Order.OrderId, id, state, strings.Join(target, " or "), id),
+		Details: map[string]any{
+			"orderId": res.Order.OrderId, "orderStatus": res.Progress.Status,
+			"productInstanceId": id, "state": state, "target": target,
+		},
+	}
+}
+
+func (a *App) warn(res *ActionResult, msg string) {
+	res.Warning = msg
+	_, _ = fmt.Fprintln(a.IO.Err, "Warning: "+msg)
+}
+
+// settle reads the instance until its state is one of target or the settle
+// window passes, and returns the last read and whether it reached target.
+func (a *App) settle(ctx context.Context, c *emma.Client, id uuid.UUID, target []string) (*emma.Instance, bool, error) {
+	window := a.settleWindow
+	if window <= 0 {
+		window = defaultSettle
+	}
+	interval := a.waitOptions.Interval
+	if interval <= 0 {
+		interval = 3 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, window)
+	defer cancel()
+	var last *emma.Instance
+	for {
+		in, err := c.Instances().Get(ctx, id)
+		switch {
+		case err == nil:
+			last = in
+			if inStates(stateOf(in), target) {
+				return in, true, nil
+			}
+		case ctx.Err() == nil || last == nil:
+			return nil, false, err
+		}
+		t := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return last, false, nil
+		case <-t.C:
+		}
+	}
+}
+
+func inStates(s string, states []string) bool {
+	for _, t := range states {
+		if strings.EqualFold(s, t) {
+			return true
+		}
+	}
+	return false
+}

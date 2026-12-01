@@ -27,8 +27,8 @@ const waitLong = `
 --wait polls the order until it completes, fails or --timeout (default 30m;
 0 waits as long as it takes) passes; it behaves the same with or without a
 terminal. Exit codes: 0 completed, 3 failed or partial_failure, 4 still
-running at the timeout (it may still finish: do not order again), 5 outcome
-unknown.`
+running at the timeout (it may still finish: do not order again; follow it
+with ` + "`emma order wait ID`" + ` or ` + "`emma order get ID`" + `), 5 outcome unknown.`
 
 func (w *waitFlags) bindWait(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&w.wait, "wait", false, "wait until the order completes or fails")
@@ -120,7 +120,8 @@ func (a *App) WaitOrder(ctx context.Context, c *emma.Client, id uuid.UUID, timeo
 		if st != nil {
 			status = st.Status
 		}
-		return st, fmt.Errorf("order %s is still %s after %s; it may still finish, so do not order again: %w", id, status, timeout, err)
+		return st, fmt.Errorf("order %s is still %s after %s; it may still finish, so do not order again: "+
+			"follow it with `emma order wait %s` or `emma order get %s`: %w", id, status, timeout, id, id, err)
 	}
 	return st, err
 }

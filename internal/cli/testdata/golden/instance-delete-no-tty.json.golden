@@ -1,0 +1,9 @@
+exit: 1
+--- stdout
+--- stderr
+{
+  "error": "Delete product instance 00000000-0000-4000-8000-00000000010a? needs an answer, but stdin is not a terminal: pass --yes",
+  "status": null,
+  "code": "USAGE",
+  "details": null
+}

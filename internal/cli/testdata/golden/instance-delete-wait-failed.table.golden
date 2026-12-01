@@ -1,0 +1,10 @@
+exit: 3
+--- stdout
+Instance:   00000000-0000-4000-8000-00000000010a DELETE
+Order:      00000000-0000-4000-8000-00000000012a (delete)
+Status:     failed
+Stage:      ATTENTION
+Reason:     provider refused the delete
+--- stderr
+Waiting for order 00000000-0000-4000-8000-00000000012a (at most 30m0s)…
+Error: emma: order 00000000-0000-4000-8000-00000000012a ended failed (provider refused the delete)

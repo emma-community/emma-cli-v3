@@ -1,0 +1,9 @@
+exit: 4
+--- stdout
+Instance:   00000000-0000-4000-8000-000000000201 UPDATE
+Order:      00000000-0000-4000-8000-000000000202 (pause)
+Status:     provisioning
+Stage:      DEPLOYING
+--- stderr
+Waiting for order 00000000-0000-4000-8000-000000000202 (at most 40ms)…
+Error: order 00000000-0000-4000-8000-000000000202 is still provisioning after 40ms; it may still finish, so do not order again: follow it with `emma order wait 00000000-0000-4000-8000-000000000202` or `emma order get 00000000-0000-4000-8000-000000000202`: emma: waiting for order 00000000-0000-4000-8000-000000000202: context deadline exceeded

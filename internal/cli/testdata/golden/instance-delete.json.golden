@@ -1,0 +1,16 @@
+exit: 0
+--- stdout
+{
+  "action": "DELETE",
+  "order": {
+    "orderId": "00000000-0000-4000-8000-00000000012a",
+    "productInstances": [
+      {
+        "action": "DELETE",
+        "productInstanceId": "00000000-0000-4000-8000-00000000010a"
+      }
+    ],
+    "status": "ACCEPTED"
+  }
+}
+--- stderr

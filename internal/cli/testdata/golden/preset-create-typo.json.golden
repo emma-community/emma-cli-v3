@@ -1,0 +1,9 @@
+exit: 1
+--- stdout
+--- stderr
+{
+  "error": "preset file: unknown field \"definition.products[0].nodeVersion\"",
+  "status": null,
+  "code": "USAGE",
+  "details": null
+}

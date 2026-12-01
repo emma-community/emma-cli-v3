@@ -1,0 +1,89 @@
+exit: 0
+--- stdout
+{
+  "catalogValidatedAt": "2026-11-10T17:21:38.310398Z",
+  "cleanupOrderIds": null,
+  "clonedFromVersionNo": null,
+  "createdAt": "2026-11-10T17:21:37.018816Z",
+  "createdBy": "1001",
+  "definition": {
+    "attributeSets": [
+      {
+        "ephemeralId": "00000000-0000-4000-8000-000000000111",
+        "source": "STATIC",
+        "values": [
+          {
+            "attributeKey": "tags",
+            "mode": "OFFERED",
+            "options": [
+              {
+                "isSecret": false,
+                "required": null,
+                "secretRef": null,
+                "secretRefVersion": null,
+                "value": "autovalue-7uwrh",
+                "valueId": "00000000-0000-4000-8000-000000000114",
+                "valuePath": "autokey-v14ld"
+              },
+              {
+                "isSecret": false,
+                "required": null,
+                "secretRef": null,
+                "secretRefVersion": null,
+                "value": "autovalue-kq6hb",
+                "valueId": "00000000-0000-4000-8000-000000000115",
+                "valuePath": "autokey-v14ld"
+              }
+            ],
+            "required": null,
+            "secretRef": null,
+            "valueType": "list"
+          }
+        ]
+      }
+    ],
+    "guards": null,
+    "products": [
+      {
+        "displayOrder": 0,
+        "ephemeralId": "00000000-0000-4000-8000-000000000111",
+        "nodeVersionIds": [
+          "00000000-0000-4000-8000-000000000113"
+        ],
+        "productId": "00000000-0000-4000-8000-000000000112",
+        "productKey": "virtual-machine",
+        "role": "CONTRIBUTED",
+        "scopeType": "project"
+      }
+    ]
+  },
+  "deletedAt": null,
+  "deletedBy": null,
+  "deprecatedAt": null,
+  "description": null,
+  "draftRevision": null,
+  "draftVersionNo": null,
+  "isDeployable": true,
+  "name": "Company tags",
+  "needsRevalidation": false,
+  "parentPresetId": null,
+  "presetId": "00000000-0000-4000-8000-00000000010e",
+  "presetKey": "company-tags-00000000-0000-4000-8000-00000000010f",
+  "presetType": "TAG_DIRECTORY",
+  "price": null,
+  "publishedAt": "2026-11-10T17:21:38.310398Z",
+  "publishedBy": "1001",
+  "publishedVersionNo": 1,
+  "savedPrompt": null,
+  "scopeId": "11111111-1111-4111-8111-111111111111",
+  "scopeLevel": "COMPANY",
+  "secretsChanged": false,
+  "tags": {},
+  "undeployableReason": null,
+  "updatedAt": "2026-11-10T17:21:38.343883Z",
+  "updatedBy": "1001",
+  "versionId": "00000000-0000-4000-8000-000000000110",
+  "versionNo": 1,
+  "versionStatus": "PUBLISHED"
+}
+--- stderr

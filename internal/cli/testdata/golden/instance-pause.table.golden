@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+Instance:   00000000-0000-4000-8000-000000000201 UPDATE
+Order:      00000000-0000-4000-8000-000000000202 (pause)
+Status:     ACCEPTED
+--- stderr

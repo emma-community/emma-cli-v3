@@ -1,0 +1,138 @@
+exit: 0
+--- stdout
+items:
+  - createdAt: "2026-11-26T21:40:32.451389Z"
+    createdBy:
+      userUid: 00000000-0000-4000-8000-000000000101
+    finishedAt: "2026-11-26T21:41:40.73989Z"
+    name: Delete network-calm-delta-priv and 11 more
+    orderId: 00000000-0000-4000-8000-000000000100
+    orderType: delete
+    resources:
+      - count: 2
+        productKey: network
+      - count: 2
+        productKey: security-group
+      - count: 2
+        productKey: subnet
+      - count: 2
+        productKey: subnetwork
+      - count: 2
+        productKey: virtual-machine
+      - count: 2
+        productKey: volume
+    source: INVENTORY
+    stage: DONE
+    status: completed
+    updatedAt: "2026-11-26T21:41:40.73989Z"
+  - createdAt: "2026-11-26T21:39:46.709596Z"
+    createdBy:
+      userUid: 00000000-0000-4000-8000-000000000101
+    deploymentPlanId: 00000000-0000-4000-8000-000000000103
+    finishedAt: "2026-11-26T21:40:14.180269Z"
+    name: retest-1126b-hetzner-private
+    orderId: 00000000-0000-4000-8000-000000000102
+    orderType: create
+    priceAtLaunch:
+      currency: EUR
+      monthlyAmount: 5.49
+    resources:
+      - count: 1
+        productKey: network
+      - count: 1
+        productKey: security-group
+      - count: 1
+        productKey: subnet
+      - count: 1
+        productKey: subnetwork
+      - count: 1
+        productKey: virtual-machine
+      - count: 1
+        productKey: volume
+    source: PLAN
+    stage: DONE
+    status: completed
+    updatedAt: "2026-11-26T21:40:14.180269Z"
+  - createdAt: "2026-11-26T21:37:44.475702Z"
+    createdBy:
+      userUid: 00000000-0000-4000-8000-000000000101
+    deploymentPlanId: 00000000-0000-4000-8000-000000000105
+    finishedAt: "2026-11-26T21:38:19.682598Z"
+    name: retest-1126b-nebius
+    orderId: 00000000-0000-4000-8000-000000000104
+    orderType: create
+    priceAtLaunch:
+      currency: EUR
+      monthlyAmount: 91.9382
+    resources:
+      - count: 1
+        productKey: network
+      - count: 1
+        productKey: security-group
+      - count: 1
+        productKey: subnet
+      - count: 1
+        productKey: subnetwork
+      - count: 1
+        productKey: virtual-machine
+      - count: 1
+        productKey: volume
+    source: PLAN
+    stage: ATTENTION
+    status: failed
+    statusReason: 'QUOTA: createInstance: ConnectorFailure: quota [8]: RESOURCE_EXHAUSTED: Quota limit exceeded. Exceeded limit for container tenant-e00vs0b0m7zgfxwntd, quota compute.instance.non-gpu.vcpu.'
+    updatedAt: "2026-11-26T21:38:19.682598Z"
+  - createdAt: "2026-11-26T21:37:43.316273Z"
+    createdBy:
+      userUid: 00000000-0000-4000-8000-000000000101
+    deploymentPlanId: 00000000-0000-4000-8000-000000000107
+    finishedAt: "2026-11-26T21:38:29.528697Z"
+    name: retest-1126b-hetzner
+    orderId: 00000000-0000-4000-8000-000000000106
+    orderType: create
+    priceAtLaunch:
+      currency: EUR
+      monthlyAmount: 5.49
+    resources:
+      - count: 1
+        productKey: network
+      - count: 1
+        productKey: security-group
+      - count: 1
+        productKey: subnet
+      - count: 1
+        productKey: subnetwork
+      - count: 1
+        productKey: virtual-machine
+      - count: 1
+        productKey: volume
+    source: PLAN
+    stage: DONE
+    status: completed
+    updatedAt: "2026-11-26T21:38:29.528697Z"
+  - createdAt: "2026-11-26T14:36:38.972455Z"
+    createdBy:
+      userUid: 00000000-0000-4000-8000-000000000101
+    finishedAt: "2026-11-26T14:39:29.914276Z"
+    name: Delete network-misty-birch and 4 more
+    orderId: 00000000-0000-4000-8000-000000000108
+    orderType: delete
+    resources:
+      - count: 1
+        productKey: network
+      - count: 1
+        productKey: subnet
+      - count: 1
+        productKey: subnetwork
+      - count: 1
+        productKey: virtual-machine
+      - count: 1
+        productKey: volume
+    source: INVENTORY
+    stage: DONE
+    status: completed
+    updatedAt: "2026-11-26T14:39:29.914276Z"
+page: 0
+size: 5
+total: 102
+--- stderr
