@@ -1,0 +1,404 @@
+package planfile
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	emma "github.com/emma-community/emma-go-sdk-v3"
+	"github.com/emma-community/emma-go-sdk-v3/gen/broker"
+
+	"github.com/emma-community/emma-cli-v3/internal/testutil"
+)
+
+// rootID is the machine's line in the recorded resolutions.
+var rootID = uuid.MustParse("00000000-0000-4000-8000-0000000e0001")
+
+func fixture[T any](t *testing.T, name string) *T {
+	t.Helper()
+	var v T
+	if err := json.Unmarshal(testutil.Fixture(name), &v); err != nil {
+		t.Fatal(err)
+	}
+	return &v
+}
+
+// recorded is the template of the recorded machine with the recorded
+// answers: the machine and its volume, then its prerequisites.
+func recorded(t *testing.T, prq string) (*File, Topology) {
+	t.Helper()
+	loc := &emma.Location{ProviderCode: "AWS", Code: "af-south-1", Id: uuid.MustParse("00000000-0000-4000-8000-000000000100")}
+	f := Template(TemplateInput{Product: fixture[emma.ProductDetail](t, "product-vm.json"), Name: "web", Location: loc, ID: rootID})
+	top := Topology{
+		Configuration: fixture[emma.Configuration](t, "configuration-resolution-vm.json"),
+		Prerequisites: fixture[emma.Prerequisites](t, prq),
+		Products:      map[string]*emma.ProductDetail{},
+	}
+	for _, k := range ProductKeys(top.Configuration, top.Prerequisites) {
+		if k != "virtual-machine" {
+			top.Products[k] = fixture[emma.ProductDetail](t, "product-"+k+".json")
+		}
+	}
+	return f, top
+}
+
+// shape is each line as "KEY[links → KEY]" with its open attributes.
+func shape(f *File) string {
+	keyOf := map[string]string{}
+	for i, m := range f.meta {
+		keyOf[m.id.String()] = f.Products[i].ProductKey
+	}
+	var out []string
+	for _, l := range f.Products {
+		var links []string
+		for _, k := range l.Links {
+			to := keyOf[k.CounterpartEphemeralID]
+			if k.CounterpartProductInstanceID != "" {
+				to = "instance " + k.CounterpartProductInstanceID[len(k.CounterpartProductInstanceID)-3:]
+			}
+			links = append(links, k.Side+" "+to)
+		}
+		out = append(out, l.ProductKey+"["+strings.Join(links, ", ")+"]")
+	}
+	return strings.Join(out, " ")
+}
+
+func TestTopology_Recorded(t *testing.T) {
+	f, top := recorded(t, "prerequisite-resolution-vm.json")
+	// What the resolutions are asked: the machine's known values, fixed;
+	// then the machine and the volume created with it.
+	creq := f.ConfigurationRequest()
+	if len(creq.Products) != 1 || creq.Products[0].EphemeralId != rootID || creq.Attributes == nil {
+		t.Fatalf("configuration request %+v", creq)
+	}
+	for _, a := range *creq.Attributes {
+		if IsPlaceholder(a.Value) || a.Mode != broker.FIXED {
+			t.Errorf("sent %+v", a)
+		}
+	}
+	preq := f.PrerequisiteRequest(top.Configuration)
+	if len(preq.Products) != 2 || preq.Products[1].ProductKey != "volume" || preq.Products[1].Attributes == nil {
+		t.Fatalf("prerequisite request %+v", preq)
+	}
+	if got := ProductKeys(top.Configuration, top.Prerequisites); fmt.Sprint(got) !=
+		"[network security-group sg-rule-emma-management subnet subnetwork virtual-machine volume]" {
+		t.Errorf("keys %v", got)
+	}
+
+	if err := f.AddTopology(top); err != nil {
+		t.Fatal(err)
+	}
+	want := "virtual-machine[FROM security-group, FROM subnet] volume[TO virtual-machine] security-group[] " +
+		"subnet[TO network, FROM subnetwork] subnetwork[TO network] network[] sg-rule-emma-management[TO security-group]"
+	if got := shape(f); got != want {
+		t.Errorf("lines\n got %s\nwant %s", got, want)
+	}
+	vm := f.Products[0].Attributes
+	if i := indexOf(vm, "providerAccountId"); i < 0 || IsPlaceholder(vm[i].Value) || f.meta[0].filled["providerAccountId"] != "the platform (derived)" {
+		t.Errorf("the platform's account was not taken: %v", vm)
+	}
+	sub := f.Products[3]
+	if sub.Attributes[indexOf(sub.Attributes, "name")].Value != "web-subnet" || !IsPlaceholder(sub.Attributes[indexOf(sub.Attributes, "cidr")].Value) {
+		t.Errorf("subnet %v", sub.Attributes)
+	}
+	// subnetwork's dataCenterName is mandatory only by the platform; the location fills it.
+	if snw := f.Products[4]; snw.Attributes[indexOf(snw.Attributes, "dataCenterName")].Value != "af-south-1" ||
+		!f.meta[4].def("dataCenterName").IsMandatory {
+		t.Errorf("subnetwork %v", snw.Attributes)
+	}
+
+	y, err := f.Commented()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{
+		`# Plan file: 7 CREATE lines: product "virtual-machine"`,
+		"#   products[3]  subnet                   needed by products[0]; open: cidr",
+		"#   products[5]  network                  needed by products[3], products[4]",
+		"#   products[6]  sg-rule-emma-management  created with products[2]",
+		"# Optional attributes of products[0] (virtual-machine)",
+		"- {side: FROM, counterpartEphemeralId: 00000000-0000-4000-8000-000000000707} # products[2] (security-group)",
+		"cidr: '<required: string>' # string, required",
+	} {
+		if !strings.Contains(string(y), part) {
+			t.Errorf("commented YAML lacks %q:\n%s", part, y)
+		}
+	}
+	// It reads back as a plan whose links the SDK takes.
+	doc, err := Parse(y)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Set(doc, "products[*].attributes.cidr=10.0.0.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"products[virtual-machine].attributes.cpuCount=2", "products[virtual-machine].attributes.ramSizeMb=4",
+		"products[volume].attributes.providerDiskType=SSD"} {
+		if err := Set(doc, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req, err := Request(doc, mint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Products) != 7 || req.Products[1].Links == nil || (*req.Products[1].Links)[0].CounterpartEphemeralId == nil {
+		t.Errorf("request %+v", req.Products[1])
+	}
+}
+
+func indexOf(a Attrs, key string) int {
+	for i, at := range a {
+		if at.Key == key {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestTopology_Use(t *testing.T) {
+	inst := uuid.MustParse("00000000-0000-4000-8000-0000000009aa")
+	for _, tc := range []struct {
+		use  string
+		want string
+	}{
+		{"subnet", "virtual-machine[FROM security-group, FROM instance 9aa] volume[TO virtual-machine] security-group[] " +
+			"sg-rule-emma-management[TO security-group]"},
+		{"subnetwork", "virtual-machine[FROM security-group, FROM subnet] volume[TO virtual-machine] security-group[] " +
+			"subnet[FROM instance 9aa] sg-rule-emma-management[TO security-group]"},
+		{"network", "virtual-machine[FROM security-group, FROM subnet] volume[TO virtual-machine] security-group[] " +
+			"subnet[TO instance 9aa, FROM subnetwork] subnetwork[TO instance 9aa] sg-rule-emma-management[TO security-group]"},
+		{"security-group", "virtual-machine[FROM instance 9aa, FROM subnet] volume[TO virtual-machine] " +
+			"subnet[TO network, FROM subnetwork] subnetwork[TO network] network[]"},
+	} {
+		f, top := recorded(t, "prerequisite-resolution-vm.json")
+		top.Use = map[string]uuid.UUID{tc.use: inst}
+		if err := f.AddTopology(top); err != nil {
+			t.Fatal(err)
+		}
+		if got := shape(f); got != tc.want {
+			t.Errorf("--use %s\n got %s\nwant %s", tc.use, got, tc.want)
+		}
+		y, _ := f.Commented()
+		if !strings.Contains(string(y), "existing "+tc.use+", reused (--use)") || !strings.Contains(string(y), inst.String()+"  (--use)") {
+			t.Errorf("--use %s:\n%s", tc.use, y)
+		}
+	}
+	for use, want := range map[string]string{
+		"volume": "--use volume: a volume is created with products[0] and cannot be reused",
+		"vpn":    "--use vpn: the topology has no line of vpn; its lines: volume, security-group, subnet, subnetwork, network, sg-rule-emma-management",
+	} {
+		f, top := recorded(t, "prerequisite-resolution-vm.json")
+		top.Use = map[string]uuid.UUID{use: inst}
+		if err := f.AddTopology(top); err == nil || err.Error() != want {
+			t.Errorf("--use %s: %v", use, err)
+		}
+	}
+}
+
+func TestTopology_PlatformReuse(t *testing.T) {
+	f, top := recorded(t, "prerequisite-resolution-vm-inventory.json")
+	if err := f.AddTopology(top); err != nil {
+		t.Fatal(err)
+	}
+	want := "virtual-machine[FROM security-group, FROM instance 7f0] volume[TO virtual-machine] security-group[] sg-rule-emma-management[TO security-group]"
+	if got := shape(f); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	y, _ := f.Commented()
+	if !strings.Contains(string(y), "# existing subnet, reused (the platform)") {
+		t.Errorf("%s", y)
+	}
+	// --use replaces the platform's choice.
+	f, top = recorded(t, "prerequisite-resolution-vm-inventory.json")
+	top.Use = map[string]uuid.UUID{"subnet": uuid.MustParse("00000000-0000-4000-8000-0000000009aa")}
+	if err := f.AddTopology(top); err != nil {
+		t.Fatal(err)
+	}
+	if got := shape(f); !strings.Contains(got, "FROM instance 9aa") || len(f.reused) != 1 || f.reused[0].By != "--use" {
+		t.Errorf("got %s %+v", got, f.reused)
+	}
+}
+
+// line is a resolved product for a hand-made answer; each edge is
+// "SIDE ROLE N", N the counterpart's hid.
+func line(id int, key string, edges ...string) broker.ResolvedProduct {
+	var es []map[string]any
+	for _, e := range edges {
+		var to int
+		var side, role string
+		_, _ = fmt.Sscanf(e, "%s %s %d", &side, &role, &to)
+		es = append(es, map[string]any{"counterpartEphemeralId": hid(to), "edgeId": uuid.Nil, "role": role, "side": side})
+	}
+	var p broker.ResolvedProduct
+	raw, _ := json.Marshal(map[string]any{"ephemeralId": hid(id), "productKey": key, "nodeVersionId": uuid.Nil, "edges": es})
+	_ = json.Unmarshal(raw, &p)
+	if es == nil {
+		p.Edges = nil
+	}
+	return p
+}
+
+func hid(n int) uuid.UUID { return uuid.MustParse(fmt.Sprintf("00000000-0000-4000-8000-%012d", n)) }
+
+func ptrOf[T any](v T) *T { return &v }
+
+// TestTopology_Rules covers what the recorded answer does not: a NONE edge,
+// a quantity, an inactive member, two lines of one product, a product
+// without detail, a value resolved by no one, the permitted values of an
+// attribute only the platform makes mandatory, PARTIAL and ORDER
+// prerequisites.
+func TestTopology_Rules(t *testing.T) {
+	root := &emma.ProductDetail{ProductKey: "app", Name: "App", Attributes: []broker.ProductAttributeDefinition{
+		{AttributeKey: "name", ValueType: "string", IsMandatory: true},
+		{AttributeKey: "size", ValueType: "string"},
+	}}
+	f := Template(TemplateInput{Product: root, Name: "a", ID: hid(1)})
+	if f.Known() == nil || f.PrerequisiteRequest(nil).Products[0].Attributes == nil {
+		t.Error("known values not sent")
+	}
+	disk := line(2, "disk", "TO PARENT 1")
+	disk.QuantityToCreate = ptrOf(2)
+	off := line(3, "disk", "TO PARENT 1")
+	off.QuantityRequired = ptrOf(0)
+	cfg := &emma.Configuration{
+		Products: []broker.ResolvedProduct{line(1, "app"), disk, off},
+		OpenAttributes: []broker.OpenAttribute{
+			{EphemeralId: hid(1), AttributeKey: "size", IsMandatory: ptrOf(true), PermittedValues: &[]string{"S", "M"}},
+			{EphemeralId: hid(2), AttributeKey: "kind", IsMandatory: ptrOf(true), PermittedValues: &[]string{"x"}},
+			{EphemeralId: hid(2), AttributeKey: "skip", IsMandatory: ptrOf(true), IsDisabled: ptrOf(true)},
+		},
+		AutoResolvedAttributes: []broker.ResolvedAttribute{{EphemeralId: hid(2), AttributeKey: "zone", Value: "z1"}},
+	}
+	if n := len(f.PrerequisiteRequest(cfg).Products); n != 2 {
+		t.Errorf("%d request lines: the inactive member was sent", n)
+	}
+	held := uuid.MustParse("00000000-0000-4000-8000-0000000009bb")
+	var zone broker.PrerequisiteProduct
+	_ = json.Unmarshal([]byte(`{"dependentLinks":[{"dependentEphemeralId":"`+hid(1).String()+`","side":"FROM","role":"PARENT"},`+
+		`{"dependentEphemeralId":"`+hid(99).String()+`","side":"FROM","role":"PARENT"}]}`), &zone)
+	links := zone.DependentLinks
+	prq := &emma.Prerequisites{
+		Prerequisites: []broker.PrerequisiteProduct{
+			{ProductKey: "zone", SatisfiedBy: broker.PrerequisiteProductSatisfiedByPARTIAL, Depth: ptrOf(1), EphemeralIds: &[]uuid.UUID{hid(4), hid(5)},
+				ProductInstances: &[]broker.ProductInstance{{ProductInstanceId: held, ProductKey: "zone"}}, DependentLinks: links},
+			{ProductKey: "app", SatisfiedBy: broker.PrerequisiteProductSatisfiedByORDER, EphemeralIds: &[]uuid.UUID{hid(1)}},
+		},
+		AddedProducts: &emma.Configuration{Products: []broker.ResolvedProduct{
+			line(4, "zone"), line(5, "zone"), line(6, "peer", "FROM NONE 4", "TO NONE 5"), line(7, "orphan"),
+		}},
+	}
+	details := map[string]*emma.ProductDetail{"disk": {ProductKey: "disk", Attributes: []broker.ProductAttributeDefinition{
+		{AttributeKey: "name", ValueType: "string", IsMandatory: true},
+		{AttributeKey: "kind", ValueType: "string"},
+		{AttributeKey: "skip", ValueType: "string"},
+		{AttributeKey: "zone", ValueType: "string"},
+	}}, "zone": {ProductKey: "zone", Attributes: []broker.ProductAttributeDefinition{{AttributeKey: "name", ValueType: "string", IsMandatory: true}}}}
+	if err := f.AddTopology(Topology{Configuration: cfg, Prerequisites: prq, Products: details}); err != nil {
+		t.Fatal(err)
+	}
+	want := "app[FROM zone, FROM zone, FROM instance 9bb] disk[TO app] zone[] zone[] peer[FROM zone] orphan[]"
+	if got := shape(f); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if f.Products[0].Attributes[1].Value != "<required: string, one of S|M>" {
+		t.Errorf("app %v", f.Products[0].Attributes)
+	}
+	d := f.Products[1]
+	if d.Quantity != 2 || fmt.Sprint(d.Attributes) != "[{name a-disk} {kind <required: string, one of x>} {zone z1}]" ||
+		f.meta[1].filled["zone"] != "the platform (resolution)" {
+		t.Errorf("disk %+v %v", d, f.meta[1].filled)
+	}
+	if f.Products[2].Attributes[0].Value != "a-zone" || f.Products[3].Attributes[0].Value != "a-zone-2" {
+		t.Errorf("names %v %v", f.Products[2].Attributes, f.Products[3].Attributes)
+	}
+	if len(f.reused) != 1 || f.reused[0].By != "the platform" {
+		t.Errorf("reused %+v", f.reused)
+	}
+	if r := f.role(5); r != "added by the platform" {
+		t.Errorf("orphan: %s", r)
+	}
+	y, err := f.Commented()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(y), "{side: FROM, counterpartProductInstanceId: 00000000-0000-4000-8000-0000000009bb} # existing zone, reused (the platform)") {
+		t.Errorf("%s", y)
+	}
+	// Reusing a product of two lines is refused, as is replacing two
+	// reused instances; a link to an instance nobody reuses is "existing".
+	if err := f.use("zone", held); err == nil || !strings.Contains(err.Error(), "has 2 lines of zone") {
+		t.Errorf("two lines: %v", err)
+	}
+	f.reused = append(f.reused, Reuse{ProductKey: "zone", InstanceID: hid(98)})
+	f.Products = f.Products[:1]
+	f.meta = f.meta[:1]
+	if err := f.use("zone", held); err == nil || !strings.Contains(err.Error(), "several instances of zone") {
+		t.Errorf("two reused: %v", err)
+	}
+	if c := f.linkComment(Link{CounterpartProductInstanceID: hid(97).String()}); c != "existing instance" {
+		t.Errorf("comment %q", c)
+	}
+	if c := f.linkComment(Link{CounterpartEphemeralID: hid(97).String()}); c != "" {
+		t.Errorf("comment %q", c)
+	}
+	if d := f.meta[0].def("nosuch"); d.ValueType != "value" {
+		t.Errorf("def %+v", d)
+	}
+	// A product the answers name without its detail gets an empty line.
+	g := Template(TemplateInput{Product: root, Name: "b", ID: hid(1)})
+	if err := g.AddTopology(Topology{Configuration: &emma.Configuration{Products: []broker.ResolvedProduct{line(1, "app"), line(2, "x", "TO PARENT 1")}}}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(g.Products[1]); string(b) != `{"productKey":"x","operationType":"CREATE","ephemeralId":"00000000-0000-4000-8000-000000000002",`+
+		`"links":[{"side":"TO","counterpartEphemeralId":"00000000-0000-4000-8000-000000000001"}],"attributes":{}}` {
+		t.Errorf("x %s", b)
+	}
+	if platform(broker.ResolvedAttribute{ResolvedBy: ptrOf(broker.ResolvedAttributeResolvedByEDGEBINDING)}) != "the platform (edge binding)" {
+		t.Error("platform")
+	}
+}
+
+func TestFile_Set(t *testing.T) {
+	f, top := recorded(t, "prerequisite-resolution-vm.json")
+	for _, s := range []string{"products[virtual-machine].attributes.cpuCount=2", "products[*].attributes.name=n", "products[1].attributes.a=1",
+		"products[subnet].attributes.cidr=x"} {
+		ok, err := f.Set(s, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := !strings.Contains(s, "[1]") && !strings.Contains(s, "subnet"); ok != want {
+			t.Errorf("%s: applied %v", s, ok)
+		}
+	}
+	if f.Products[0].Attributes[indexOf(f.Products[0].Attributes, "cpuCount")].Value != 2 || f.meta[0].filled["cpuCount"] != "--set" {
+		t.Errorf("root %v", f.Products[0].Attributes)
+	}
+	if err := f.AddTopology(top); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"products[*].attributes.providerAccountId=acc", "products[subnet].attributes.cidr=10.0.0.0/24", "products[1].attributes.extra=1"} {
+		if _, err := f.Set(s, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if shape := fmt.Sprint(f.Products[3].Attributes); !strings.Contains(shape, "{providerAccountId acc}") || !strings.Contains(shape, "{cidr 10.0.0.0/24}") {
+		t.Errorf("subnet %s", shape)
+	}
+	f.Products = append(f.Products, Line{ProductKey: "subnet", Attributes: Attrs{}})
+	f.meta = append(f.meta, lineMeta{filled: map[string]string{}})
+	for s, want := range map[string]string{
+		"x":                              "want PATH=VALUE",
+		"products[=1":                    "unclosed [",
+		"name=x":                         "a template takes products[LINE].attributes.KEY=VALUE",
+		"products[0].attributes.a=[":     "is not a YAML value",
+		"products[subnet].attributes.a=": "the file has 2 lines of productKey \"subnet\": use the index",
+	} {
+		if _, err := f.Set(s, false); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", s, err)
+		}
+	}
+}

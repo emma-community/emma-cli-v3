@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"go.yaml.in/yaml/v3"
 
 	emma "github.com/emma-community/emma-go-sdk-v3"
@@ -36,23 +37,63 @@ type TemplateInput struct {
 	Location *emma.Location
 	// Template, when set, fills templateId and driverProfile.
 	Template *emma.Template
+	// ID is the ephemeralId of the product's line, which the platform's
+	// resolutions and the other lines' links name it by.
+	ID uuid.UUID
 }
 
-// File is a starter plan file: one CREATE line of one product, its
-// attributes in the product's order.
+// File is a starter plan file: a CREATE line of one product, its attributes
+// in the product's order, and, once [File.AddTopology] ran, a line for each
+// product the platform says it needs, linked to the lines they belong to.
 type File struct {
 	Name     string `json:"name"`
 	Products []Line `json:"products"`
 
 	product *emma.ProductDetail
-	filled  map[string]string // attribute key → where its value came from
+	// meta describes Products[i]; reused are the instances lines link to
+	// instead of creating them.
+	meta   []lineMeta
+	reused []Reuse
+	loc    *emma.Location
 }
 
-// Line is one product line of a starter plan file.
+// Line is one product line of a starter plan file. A one-line file leaves
+// out the ephemeralId, which plan check mints.
 type Line struct {
 	ProductKey    string `json:"productKey"`
 	OperationType string `json:"operationType"`
+	EphemeralID   string `json:"ephemeralId,omitempty"`
+	Quantity      int    `json:"quantity,omitempty"`
+	Links         []Link `json:"links,omitempty"`
 	Attributes    Attrs  `json:"attributes"`
+}
+
+// Link is one link of a [Line] to another line (counterpartEphemeralId) or
+// to a running instance (counterpartProductInstanceId), named from the
+// line's side of the relationship as the platform states it.
+type Link struct {
+	Side                         string `json:"side"`
+	CounterpartEphemeralID       string `json:"counterpartEphemeralId,omitempty"`
+	CounterpartProductInstanceID string `json:"counterpartProductInstanceId,omitempty"`
+}
+
+// lineMeta is what the commented output says about a line.
+type lineMeta struct {
+	id     uuid.UUID
+	detail *emma.ProductDetail
+	filled map[string]string // attribute key → where its value came from
+	// defs are definitions the line's comments use instead of the
+	// product's: the attributes the platform made mandatory here.
+	defs   map[string]broker.ProductAttributeDefinition
+	member bool // created with the line it links to
+}
+
+// Reuse is a running instance the plan links to instead of creating it.
+type Reuse struct {
+	ProductKey string
+	InstanceID uuid.UUID
+	// By is who chose it: "--use" or "the platform".
+	By string
 }
 
 // Attr is one attribute value of a [Line].
@@ -108,21 +149,23 @@ func marshal(v any) ([]byte, error) {
 // default, or a "<required: …>" placeholder that [Request] refuses to send.
 // Optional attributes are left out; [File.Commented] lists them.
 func Template(in TemplateInput) *File {
-	f := &File{Name: in.Name, product: in.Product, filled: map[string]string{}}
+	filled := map[string]string{}
+	f := &File{Name: in.Name, product: in.Product, loc: in.Location,
+		meta: []lineMeta{{id: in.ID, detail: in.Product, filled: filled}}}
 	placed := placement(in)
 	var attrs Attrs
 	for _, d := range in.Product.Attributes {
 		switch v, from, ok := placed(d.AttributeKey); {
 		case ok:
 			attrs = append(attrs, Attr{d.AttributeKey, v})
-			f.filled[d.AttributeKey] = from
+			filled[d.AttributeKey] = from
 		case !d.IsMandatory:
 			continue
 		case d.AttributeKey == attrName && d.ValueType == "string":
 			attrs = append(attrs, Attr{d.AttributeKey, in.Name})
 		case d.DefaultValue != nil:
 			attrs = append(attrs, Attr{d.AttributeKey, d.DefaultValue})
-			f.filled[d.AttributeKey] = "default"
+			filled[d.AttributeKey] = "default"
 		default:
 			attrs = append(attrs, Attr{d.AttributeKey, Placeholder(d)})
 		}
@@ -250,9 +293,10 @@ func value(v any) string {
 	return `""`
 }
 
-// Commented renders f as YAML for a person: a head comment saying how to
-// use the file and listing the optional attributes, and a comment on each
-// attribute saying what it is and where its value came from.
+// Commented renders f as YAML for a person: a head comment saying what each
+// line is for, how to use the file and which attributes are optional, a
+// comment on each attribute saying what it is and where its value came
+// from, and one on each link naming the line or instance it points at.
 func (f *File) Commented() ([]byte, error) {
 	raw, err := json.Marshal(f)
 	if err != nil {
@@ -265,18 +309,23 @@ func (f *File) Commented() ([]byte, error) {
 	blockStyle(&doc)
 	root := doc.Content[0]
 	root.Content[0].HeadComment = f.head()
-	defs := map[string]broker.ProductAttributeDefinition{}
-	for _, d := range f.product.Attributes {
-		defs[d.AttributeKey] = d
-	}
-	attrs := mapValue(mapValue(root, "products").Content[0], "attributes")
-	for i := 0; i+1 < len(attrs.Content); i += 2 {
-		key := attrs.Content[i].Value
-		c := Describe(defs[key])
-		if from := f.filled[key]; from != "" && from != "default" {
-			c += "; from " + from
+	for i, line := range mapValue(root, "products").Content {
+		m := f.meta[i]
+		attrs := mapValue(line, "attributes")
+		for j := 0; j+1 < len(attrs.Content); j += 2 {
+			key := attrs.Content[j].Value
+			c := Describe(m.def(key))
+			if from := m.filled[key]; from != "" && from != "default" {
+				c += "; from " + from
+			}
+			attrs.Content[j+1].LineComment = c
 		}
-		attrs.Content[i+1].LineComment = c
+		if links := mapValue(line, "links"); links != nil {
+			for j, l := range links.Content {
+				l.Style = yaml.FlowStyle
+				l.LineComment = f.linkComment(f.Products[i].Links[j])
+			}
+		}
 	}
 	var b bytes.Buffer
 	enc := yaml.NewEncoder(&b)
@@ -290,36 +339,170 @@ func (f *File) Commented() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
+// def is the definition of key the line's comments describe.
+func (m lineMeta) def(key string) broker.ProductAttributeDefinition {
+	if d, ok := m.defs[key]; ok {
+		return d
+	}
+	for _, d := range m.detail.Attributes {
+		if d.AttributeKey == key {
+			return d
+		}
+	}
+	return broker.ProductAttributeDefinition{AttributeKey: key, ValueType: "value"}
+}
+
+// linkComment names what l points at.
+func (f *File) linkComment(l Link) string {
+	if l.CounterpartProductInstanceID != "" {
+		for _, r := range f.reused {
+			if r.InstanceID.String() == l.CounterpartProductInstanceID {
+				return "existing " + r.ProductKey + ", reused (" + r.By + ")"
+			}
+		}
+		return "existing instance"
+	}
+	for i, m := range f.meta {
+		if m.id.String() == l.CounterpartEphemeralID {
+			return f.ref(i)
+		}
+	}
+	return ""
+}
+
+// ref names line i: products[i] (KEY).
+func (f *File) ref(i int) string {
+	return fmt.Sprintf("products[%d] (%s)", i, f.Products[i].ProductKey)
+}
+
 func (f *File) head() string {
 	p := f.product
-	lines := []string{
-		fmt.Sprintf("Plan file: one CREATE line of product %q (%s).", p.ProductKey, p.Name),
-		"",
-		"Check it:  emma plan check -f FILE      (saves nothing)",
-		"Order it:  emma apply -f FILE           (saves the plan, shows the price, asks, orders)",
-		"Change a value without editing:  --set products[0].attributes.KEY=VALUE",
-		`A "<required: …>" value must be replaced before the plan is sent.`,
+	var lines []string
+	if len(f.Products) == 1 && len(f.reused) == 0 {
+		lines = append(lines,
+			fmt.Sprintf("Plan file: one CREATE line of product %q (%s).", p.ProductKey, p.Name),
+			"",
+			"Check it:  emma plan check -f FILE      (saves nothing)",
+			"Order it:  emma apply -f FILE           (saves the plan, shows the price, asks, orders)",
+			"Change a value without editing:  --set products[0].attributes.KEY=VALUE",
+			`A "<required: …>" value must be replaced before the plan is sent.`)
+	} else {
+		lines = append(lines, f.topologyHead()...)
 	}
-	if needsPlacement(p) && f.filled[attrDataCenter] == "" && f.filled[attrConnector] == "" {
+	if needsPlacement(p) && f.meta[0].filled[attrDataCenter] == "" && f.meta[0].filled[attrConnector] == "" {
 		lines = append(lines, "Placement: pass --provider and --location to fill "+attrConnector+", "+attrDataCenter+" and "+attrLocationID+".")
 	}
 	var optional []string
 	width := 0
+	filled := f.meta[0].filled
 	for _, d := range p.Attributes {
-		if !d.IsMandatory && f.filled[d.AttributeKey] == "" {
+		if !d.IsMandatory && filled[d.AttributeKey] == "" && !f.Products[0].Attributes.has(d.AttributeKey) {
 			width = max(width, len(d.AttributeKey))
 		}
 	}
 	for _, d := range p.Attributes {
-		if !d.IsMandatory && f.filled[d.AttributeKey] == "" {
+		if !d.IsMandatory && filled[d.AttributeKey] == "" && !f.Products[0].Attributes.has(d.AttributeKey) {
 			optional = append(optional, fmt.Sprintf("  %-*s  %s", width, d.AttributeKey, Describe(d)))
 		}
 	}
 	if len(optional) > 0 {
-		lines = append(lines, "", "Optional attributes (add under attributes):")
+		head := "Optional attributes (add under attributes):"
+		if len(f.Products) > 1 {
+			head = fmt.Sprintf("Optional attributes of %s (add under its attributes):", f.ref(0))
+		}
+		lines = append(lines, "", head)
 		lines = append(lines, optional...)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// has reports whether a holds key.
+func (a Attrs) has(key string) bool {
+	for _, at := range a {
+		if at.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// topologyHead is the head of a file of several lines: what each line is
+// for and which of its values are open, the reused instances, and how to
+// use the file.
+func (f *File) topologyHead() []string {
+	p := f.product
+	lines := []string{
+		fmt.Sprintf("Plan file: %d CREATE lines: product %q (%s) and what the platform", len(f.Products), p.ProductKey, p.Name),
+		"says it needs: the products created with it and its prerequisites, linked.",
+		"",
+	}
+	kw := 0
+	for _, l := range f.Products {
+		kw = max(kw, len(l.ProductKey))
+	}
+	iw := len(fmt.Sprintf("products[%d]", len(f.Products)-1))
+	for i, l := range f.Products {
+		s := fmt.Sprintf("  %-*s  %-*s  %s", iw, fmt.Sprintf("products[%d]", i), kw, l.ProductKey, f.role(i))
+		var open []string
+		for _, at := range l.Attributes {
+			if IsPlaceholder(at.Value) {
+				open = append(open, at.Key)
+			}
+		}
+		if len(open) > 0 {
+			s += "; open: " + strings.Join(open, ", ")
+		}
+		lines = append(lines, s)
+	}
+	if len(f.reused) > 0 {
+		lines = append(lines, "", "Reused, not created (the lines link to them):")
+		for _, r := range f.reused {
+			lines = append(lines, fmt.Sprintf("  %-*s  %s  (%s)", kw, r.ProductKey, r.InstanceID, r.By))
+		}
+	}
+	return append(lines,
+		"",
+		"Check it:  emma plan check -f FILE      (saves nothing)",
+		"Order it:  emma apply -f FILE           (saves the plan, shows the price, asks, orders)",
+		"Change a value without editing:  --set 'products[KEY].attributes.ATTR=VALUE'",
+		"  (KEY: the line's productKey, or its index); --set 'products[*].attributes.ATTR=VALUE'",
+		"  sets ATTR on every line that has it.",
+		`A "<required: …>" value must be replaced before the plan is sent.`,
+		"Set "+p.ProductKey+"'s own values when templating, and the platform fills what it derives",
+		"from them on the other lines (a volume's size from the machine's type):",
+		"  emma product template "+p.ProductKey+" … --set 'products["+p.ProductKey+"].attributes.ATTR=VALUE'",
+		"Reuse a running instance instead of a line (and what only it needed):",
+		"  emma product template "+p.ProductKey+" … --use KEY=INSTANCE_ID")
+}
+
+// role says what line i is for.
+func (f *File) role(i int) string {
+	if i == 0 {
+		return "the product asked for"
+	}
+	id := f.meta[i].id.String()
+	var refs []string
+	if f.meta[i].member {
+		for _, l := range f.Products[i].Links {
+			for j, m := range f.meta {
+				if m.id.String() == l.CounterpartEphemeralID {
+					refs = append(refs, fmt.Sprintf("products[%d]", j))
+				}
+			}
+		}
+		return "created with " + strings.Join(refs, ", ")
+	}
+	for j, l := range f.Products {
+		for _, k := range l.Links {
+			if k.CounterpartEphemeralID == id && !f.meta[j].member {
+				refs = append(refs, fmt.Sprintf("products[%d]", j))
+			}
+		}
+	}
+	if len(refs) == 0 {
+		return "added by the platform"
+	}
+	return "needed by " + strings.Join(refs, ", ")
 }
 
 // mapValue returns the value node of key in mapping node m.

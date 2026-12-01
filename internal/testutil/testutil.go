@@ -198,7 +198,8 @@ const (
 )
 
 // Commerce installs the happy path of the /v2 routes: the catalogue (the
-// network and a virtual-machine product), placement, a plan check, a plan
+// network and a virtual-machine product, and the products a machine needs),
+// placement, the configuration and prerequisite resolutions ([Resolution]), a plan check, a plan
 // saved as PlanID, its order OrderID accepted, and that order completed;
 // the orders list and OrderID's changes; the instances list, NetworkID and
 // VMID with their operations, and their day-2 orders accepted and
@@ -207,6 +208,11 @@ func (g *Gateway) Commerce() {
 	g.On("GET", "/v2/products", Reply(200, "products.json"))
 	g.On("GET", "/v2/products/network", Reply(200, "product-network.json"))
 	g.On("GET", "/v2/products/virtual-machine", Reply(200, "product-vm.json"))
+	for _, k := range []string{"volume", "security-group", "subnet", "subnetwork", "sg-rule-emma-management"} {
+		g.On("GET", "/v2/products/"+k, Reply(200, "product-"+k+".json"))
+	}
+	g.On("POST", "{scope}/configuration-resolutions", Resolution("configuration"))
+	g.On("POST", "{scope}/prerequisite-resolutions", Resolution("prerequisite"))
 	g.On("GET", "/v2/orderable-locations", Reply(200, "orderable-locations.json"))
 	g.On("GET", "/v2/orderable-templates", Reply(200, "orderable-templates.json"))
 	g.On("POST", "{scope}/attribute-combinations", Reply(200, "combinations-vm.json"))
@@ -233,6 +239,38 @@ func (g *Gateway) Commerce() {
 	g.On("POST", "/v2/presets", Reply(201, "preset-created.json"))
 	g.On("DELETE", "/v2/presets/"+CreatedPresetID, Reply(204, ""))
 	g.On("DELETE", "/v2/presets/"+PresetID, Reply(204, ""))
+}
+
+// Resolution answers POST …/{kind}-resolutions by the first product line
+// of the body: testdata/{kind}-resolution-vm.json for a virtual-machine,
+// recorded on dev for a Hetzner machine whose line is
+// 00000000-0000-4000-8000-0000000e0001 (scrubbed: aws, af-south-1); for
+// any other product, an answer that adds nothing.
+func Resolution(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Products []struct {
+				EphemeralID string `json:"ephemeralId"`
+				ProductKey  string `json:"productKey"`
+			} `json:"products"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if len(body.Products) > 0 && body.Products[0].ProductKey == "virtual-machine" {
+			Reply(200, kind+"-resolution-vm.json")(w, r)
+			return
+		}
+		if kind == "prerequisite" {
+			writeJSON(w, http.StatusOK, map[string]any{"prerequisites": []any{}})
+			return
+		}
+		products := []map[string]any{}
+		for _, p := range body.Products {
+			products = append(products, map[string]any{"ephemeralId": p.EphemeralID, "productKey": p.ProductKey,
+				"nodeVersionId": "00000000-0000-4000-8000-0000000006f0", "isFromRequest": true, "quantityRequired": 1})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"products": products, "autoResolvedAttributes": []any{},
+			"openAttributes": []any{}, "resolvedByUserAttributes": []any{}})
+	}
 }
 
 // Orders answers POST …/orders by the body: an order from a plan with
