@@ -22,8 +22,10 @@ import (
 
 // The commerce live suite reads the catalogue and checks a plan built from
 // `product template network` on dev; neither saves anything. With
-// EMMA_LIVE_ORDER=1 it also applies that plan for real (network is free)
-// and deletes the network through the SDK afterwards.
+// EMMA_LIVE_ORDER=1 it also applies that plan for real (network is free),
+// reads the network back with `instance get` and `instance operations`, and
+// deletes it with `instance delete --yes --wait`; the SDK deletes whatever
+// is left afterwards.
 
 // liveCommerceEnv is the CLI environment for the dev app: credentials from
 // the env file, a throwaway config path.
@@ -170,9 +172,12 @@ func TestLive_TemplateThenCheck(t *testing.T) {
 }
 
 // TestLive_ApplyNetwork orders a free network from the template with
-// `apply --yes --wait`, only with EMMA_LIVE_ORDER=1, and deletes it with the
-// SDK afterwards (the CLI has no instance delete before B9), even when a
-// step fails; then checks that nothing the test created remains.
+// `apply --yes --wait`, only with EMMA_LIVE_ORDER=1, reads it with
+// `instance get` and `instance operations`, exercises the day-2 operations
+// it offers as eligible (a network offers none of pause, resume and reboot)
+// and deletes it with `instance delete --yes --wait`. The SDK deletes what
+// is left if a step fails, then checks that nothing the test created
+// remains.
 func TestLive_ApplyNetwork(t *testing.T) {
 	if os.Getenv("EMMA_LIVE_ORDER") != "1" {
 		t.Skip("set EMMA_LIVE_ORDER=1 to place a real order")
@@ -188,7 +193,7 @@ func TestLive_ApplyNetwork(t *testing.T) {
 	t.Cleanup(func() { cleanupNetworks(t, c, res, name) })
 
 	path := writeTemplate(t, env, name, "yaml")
-	out, errOut, code := liveRunFor(t, 20*time.Minute, env, "apply", "-f", path, "--set", "products[0].attributes.description=emma-cli-v3 B8 live apply",
+	out, errOut, code := liveRunFor(t, 20*time.Minute, env, "apply", "-f", path, "--set", "products[0].attributes.description=emma-cli-v3 B9 live lifecycle",
 		"--yes", "--wait", "--timeout", "15m", "-o", "json")
 	if out != "" {
 		mustJSON(t, out, &res)
@@ -200,6 +205,80 @@ func TestLive_ApplyNetwork(t *testing.T) {
 		t.Fatalf("apply -o json: %+v", res)
 	}
 	t.Logf("apply: plan %s, order %s, status %s", short(res.Plan.PlanId), short(res.Order.OrderId), res.Progress.Status)
+	var id uuid.UUID
+	for _, pi := range deref(res.Order.ProductInstances) {
+		if pi.Action == "CREATE" {
+			id = pi.ProductInstanceId
+		}
+	}
+	if id == uuid.Nil {
+		t.Fatalf("apply: the order names no created instance: %+v", res.Order)
+	}
+
+	out, errOut, code = liveRunFor(t, time.Minute, env, "instance", "get", id.String(), "-o", "json")
+	if code != 0 {
+		t.Fatalf("instance get: exit %d: %s", code, errOut)
+	}
+	var in emma.Instance
+	mustJSON(t, out, &in)
+	if in.ProductKey != "network" || instanceName(&in) != name {
+		t.Errorf("instance get: %s %q", in.ProductKey, instanceName(&in))
+	}
+	t.Logf("instance get: %s %s %s", short(id), in.ProductKey, in.Status)
+
+	out, errOut, code = liveRunFor(t, time.Minute, env, "instance", "operations", id.String(), "-o", "json")
+	if code != 0 {
+		t.Fatalf("instance operations: exit %d: %s", code, errOut)
+	}
+	var ops emma.InstanceOperations
+	mustJSON(t, out, &ops)
+	eligible := map[string]bool{}
+	for _, o := range ops.Operations {
+		eligible[string(o.OperationType)] = o.IsEligible
+	}
+	t.Logf("instance operations: %v", eligible)
+	for _, verb := range []string{"reboot", "pause", "resume"} {
+		if !eligible[strings.ToUpper(verb)] {
+			t.Logf("instance %s: not eligible on a network, skipped", verb)
+			continue
+		}
+		var ar ActionResult
+		out, errOut, code = liveRunFor(t, 10*time.Minute, env, "instance", verb, id.String(), "--wait", "--timeout", "8m", "-o", "json")
+		if out != "" {
+			mustJSON(t, out, &ar)
+		}
+		if code != 0 {
+			t.Errorf("instance %s: exit %d: %s", verb, code, errOut)
+		}
+	}
+	if !eligible["DELETE"] {
+		t.Fatalf("instance operations: DELETE not eligible: %+v", ops.Operations)
+	}
+
+	out, errOut, code = liveRunFor(t, 12*time.Minute, env, "instance", "delete", id.String(), "--yes", "--wait", "--timeout", "10m", "-o", "json")
+	var del ActionResult
+	if out != "" {
+		mustJSON(t, out, &del)
+	}
+	if code != 0 {
+		t.Fatalf("instance delete: exit %d: %s", code, errOut)
+	}
+	if del.Order == nil || del.Progress == nil {
+		t.Fatalf("instance delete -o json: %+v", del)
+	}
+	t.Logf("instance delete: order %s, status %s", short(del.Order.OrderId), del.Progress.Status)
+
+	// Read back: gone (exit 2) or a terminated record.
+	out, _, code = liveRunFor(t, time.Minute, env, "instance", "get", id.String(), "-o", "json")
+	switch code {
+	case 2:
+		t.Log("instance get after delete: gone (exit 2)")
+	case 0:
+		mustJSON(t, out, &in)
+		t.Logf("instance get after delete: %s", in.Status)
+	default:
+		t.Errorf("instance get after delete: exit %d", code)
+	}
 }
 
 // cleanupNetworks deletes the networks the test's order created (by order
