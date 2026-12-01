@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+{
+  "planId": "00000000-0000-4000-8000-000000000029",
+  "deleted": true
+}
+--- stderr

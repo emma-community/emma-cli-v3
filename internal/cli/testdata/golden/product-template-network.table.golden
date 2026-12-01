@@ -1,0 +1,23 @@
+exit: 0
+--- stdout
+# Plan file: one CREATE line of product "network" (Network).
+
+# Check it:  emma plan check -f FILE      (saves nothing)
+# Order it:  emma apply -f FILE           (saves the plan, shows the price, asks, orders)
+# Change a value without editing:  --set products[0].attributes.KEY=VALUE
+# A "<required: …>" value must be replaced before the plan is sent.
+
+# Optional attributes (add under attributes):
+#   connectorName     string
+#   connectorVersion  string, default 1.0.0
+#   dataCenterName    string
+#   mtu               integer, 576..9000, default 1500
+#   description       string, max 255 chars
+#   tags              list
+name: cli-net
+products:
+  - productKey: network
+    operationType: CREATE
+    attributes:
+      name: cli-net # string, required, max 255 chars
+--- stderr

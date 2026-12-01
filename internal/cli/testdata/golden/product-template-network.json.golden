@@ -1,0 +1,15 @@
+exit: 0
+--- stdout
+{
+  "name": "cli-net",
+  "products": [
+    {
+      "productKey": "network",
+      "operationType": "CREATE",
+      "attributes": {
+        "name": "cli-net"
+      }
+    }
+  ]
+}
+--- stderr

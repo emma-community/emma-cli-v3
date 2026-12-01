@@ -1,0 +1,6 @@
+name: cli-vm
+products:
+  - productKey: virtual-machine
+    attributes:
+      name: cli-vm
+      providerAccountId: '<required: string>'

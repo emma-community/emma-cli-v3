@@ -1,0 +1,4 @@
+exit: 2
+--- stdout
+--- stderr
+Error: emma: GET /external/v2/products/nosuch: HTTP 404 UNKNOWN: API answered HTTP 404

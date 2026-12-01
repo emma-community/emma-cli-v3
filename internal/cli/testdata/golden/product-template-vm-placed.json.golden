@@ -1,0 +1,24 @@
+exit: 0
+--- stdout
+{
+  "name": "virtual-machine-a1b2c3",
+  "products": [
+    {
+      "productKey": "virtual-machine",
+      "operationType": "CREATE",
+      "attributes": {
+        "connectorName": "aws",
+        "providerAccountId": "<required: string>",
+        "dataCenterName": "af-south-1",
+        "locationId": "00000000-0000-4000-8000-000000000100",
+        "name": "virtual-machine-a1b2c3",
+        "cpuType": "STANDARD",
+        "cpuCount": "<required: integer>",
+        "ramSizeMb": "<required: integer>",
+        "templateId": 49,
+        "driverProfile": "NONE"
+      }
+    }
+  ]
+}
+--- stderr

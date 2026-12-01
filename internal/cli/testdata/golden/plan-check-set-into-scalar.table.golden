@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: --set name.first: name is a string, not a map or a list

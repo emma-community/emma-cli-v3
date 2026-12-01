@@ -1,0 +1,15 @@
+exit: 0
+--- stdout
+connectorName
+providerAccountId
+dataCenterName
+locationId
+name
+cpuType
+cpuCount
+ramSizeMb
+templateId
+driverProfile
+spot
+tags
+--- stderr

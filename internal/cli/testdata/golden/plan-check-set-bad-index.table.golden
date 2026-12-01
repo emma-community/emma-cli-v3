@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: --set products[3].attributes.name: products has 1 element(s): index 3 is past the end (use [1] to append)

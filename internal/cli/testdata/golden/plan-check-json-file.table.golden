@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+Name:              sdk-b4-live
+Orderable:         yes
+Price:             EUR 0.00/month (ESTIMATED)
+Limits:            within limits
+Money limits:      DISABLED
+Product:           network CREATE
+Open attributes:   dataCenterName, description, tags, connectorName
+--- stderr

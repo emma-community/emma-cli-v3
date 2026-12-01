@@ -1,0 +1,15 @@
+exit: 0
+--- stdout
+Product:  network (Network)
+Scopes:   PROJECT,PROJECT_GROUP
+About:    Provider-agnostic network product.
+
+ATTRIBUTE          TYPE      REQUIRED   PRICE   DEFAULT   CONSTRAINTS
+connectorName      string    no         no                
+connectorVersion   string    no         no      1.0.0     
+dataCenterName     string    no         no                
+name               string    yes        no                max 255 chars
+mtu                integer   no         no      1500      576..9000
+description        string    no         no                max 255 chars
+tags               list      no         no                
+--- stderr

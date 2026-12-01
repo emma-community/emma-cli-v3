@@ -1,0 +1,29 @@
+exit: 0
+--- stdout
+KEY                        NAME                     SCOPES
+connection                 Connection               PROJECT,PROJECT_GROUP
+connectivity-center        Connectivity Center      PROJECT,PROJECT_GROUP
+kubernetes-control-plane   Control Plane            PROJECT
+data-volume                Data Volume              PROJECT
+sg-rule-egress             Egress Rule              PROJECT
+sg-rule-emma-management    Emma Management Rule     PROJECT
+sg-rule-ingress            Ingress Rule             PROJECT
+kubernetes-cluster         Kubernetes Cluster       PROJECT,PROJECT_GROUP
+kubernetes-node-group      Kubernetes Node Group    PROJECT,PROJECT_GROUP
+kubernetes-worker          Kubernetes Worker        PROJECT,PROJECT_GROUP
+sg-rule-multicloud-cidr    Multicloud CIDR Rule     PROJECT
+network                    Network                  PROJECT,PROJECT_GROUP
+sg-rule-outbound-all       Outbound All Rule        PROJECT
+sg-rule-rdp                RDP Rule                 PROJECT
+sg-rule-ssh                SSH Rule                 PROJECT
+security-group             Security Group           PROJECT
+subnet                     Subnet                   PROJECT,PROJECT_GROUP
+vm-snapshot                VM Snapshot              PROJECT
+vpc-peering                VPC peering              PROJECT,PROJECT_GROUP
+virtual-machine            Virtual Machine          PROJECT
+subnetwork                 Virtual Network (VPC)    PROJECT,PROJECT_GROUP
+volume                     Volume                   PROJECT
+web-domain                 Web Domain               PROJECT
+sg-rule-wide-open-in       Wide Open Ingress Rule   PROJECT
+workflow                   Workflow                 PROJECT
+--- stderr

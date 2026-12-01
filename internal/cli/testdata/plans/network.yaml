@@ -1,0 +1,6 @@
+# A network, the free zero-priced product.
+name: cli-net
+products:
+  - productKey: network
+    attributes:
+      name: cli-net

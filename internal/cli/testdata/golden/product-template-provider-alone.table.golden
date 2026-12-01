@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: if any flags in the group [provider location] are set they must all be set; missing [location]

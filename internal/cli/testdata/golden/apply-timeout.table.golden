@@ -1,0 +1,19 @@
+exit: 4
+--- stdout
+Plan:       00000000-0000-4000-8000-000000000029 (sdk-b4-live)
+Order:      00000000-0000-4000-8000-000000000109
+Status:     accepted
+Stage:      DEPLOYING
+Instance:   00000000-0000-4000-8000-00000000010a CREATE
+--- stderr
+Plan:              00000000-0000-4000-8000-000000000029
+Name:              sdk-b4-live
+Version:           1
+Orderable:         yes
+Price:             EUR 0.00/month (ESTIMATED)
+Limits:            within limits
+Money limits:      DISABLED
+Product:           network CREATE
+Open attributes:   dataCenterName, description, tags, connectorName
+Waiting for order 00000000-0000-4000-8000-000000000109 (at most 40ms)…
+Error: order 00000000-0000-4000-8000-000000000109 is still accepted after 40ms; it may still finish, so do not order again: emma: waiting for order 00000000-0000-4000-8000-000000000109: context deadline exceeded

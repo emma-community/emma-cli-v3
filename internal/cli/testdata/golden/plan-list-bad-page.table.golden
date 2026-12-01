@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: --page must be ≥ 0 and --size ≥ 1

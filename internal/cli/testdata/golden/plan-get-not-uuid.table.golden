@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: plan id "plan-1" is not a UUID
