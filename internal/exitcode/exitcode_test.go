@@ -38,6 +38,7 @@ func TestOf(t *testing.T) {
 		{"api 404 wrapped", fmt.Errorf("%w: %w", emma.ErrPlanGone, apiErr(404, "/v2/plans/x")), APIRefusal},
 		{"api 409", apiErr(409, "/v2/orders"), APIRefusal},
 		{"api 422", apiErr(422, "/v2/orders"), APIRefusal},
+		{"refused", fmt.Errorf("apply: %w", &RefusedError{Code: "PLAN_NOT_EXECUTABLE", Msg: "m"}), APIRefusal},
 		{"order failed", failed, OrderFailed},
 		{"order failed sentinel", fmt.Errorf("x: %w", emma.ErrOrderFailed), OrderFailed},
 		{"partial failure", &emma.OrderFailedError{Order: &emma.OrderProgress{Status: "PARTIAL_FAILURE"}}, OrderFailed},
@@ -95,6 +96,15 @@ func TestDescribe_NoAPIAnswer(t *testing.T) {
 	}
 	if got := Describe(context.DeadlineExceeded).Code; got != "TIMEOUT" {
 		t.Errorf("code %q", got)
+	}
+}
+
+func TestDescribe_Refused(t *testing.T) {
+	err := fmt.Errorf("apply: %w", &RefusedError{Code: "PLAN_NOT_EXECUTABLE", Msg: "cannot be ordered", Details: map[string]any{"planId": "p"}})
+	b, _ := json.Marshal(Describe(err))
+	want := `{"error":"apply: cannot be ordered","status":null,"code":"PLAN_NOT_EXECUTABLE","details":{"planId":"p"}}`
+	if string(b) != want {
+		t.Errorf("got  %s\nwant %s", b, want)
 	}
 }
 

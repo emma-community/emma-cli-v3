@@ -61,6 +61,18 @@ func TestConfirm(t *testing.T) {
 	}
 }
 
+// TestConfirm_Twice reads one answer per prompt from the same stdin: a
+// re-confirmation must not find its line swallowed by the first prompt.
+func TestConfirm_Twice(t *testing.T) {
+	s, _ := streams("y\nn\n", true)
+	if err := s.Confirm(false, "Order it?"); err != nil {
+		t.Fatalf("first: %v", err)
+	}
+	if err := s.Confirm(false, "Order the changed plan?"); err == nil || err.Error() != "aborted" {
+		t.Fatalf("second: %v", err)
+	}
+}
+
 func TestSecret(t *testing.T) {
 	s, errBuf := streams("", true)
 	v, err := s.Secret("Client secret", "--client-secret")
@@ -90,6 +102,7 @@ func TestReadLine(t *testing.T) {
 	if v, err := s.ReadLine(); err != nil || v != "last" {
 		t.Errorf("no newline: %q %v", v, err)
 	}
+	s, _ = streams("", false)
 	s.In = errReader{}
 	if _, err := s.ReadLine(); err == nil {
 		t.Error("read error swallowed")
