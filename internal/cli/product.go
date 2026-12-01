@@ -199,9 +199,10 @@ func (a *App) productShapesCmd() *cobra.Command {
 your project, for example the cpuCount and ramSizeMb pairs a virtual machine
 can have. Saves nothing; needs MANAGE.
 
---attribute names the attributes to combine (repeatable); by default, the
-product's price-defining attributes. --where KEY=VALUE keeps the shapes with
-that value (repeatable; VALUE as in --set).
+--attribute names the attributes to combine (repeatable, at most 8); by
+default, the product's price-defining numeric attributes (sizes), else its
+price-defining ones. --where KEY=VALUE keeps the shapes with that value
+(repeatable; VALUE as in --set).
 
 -o name prints each shape as KEY=VALUE,KEY=VALUE.`,
 		Example: `  emma product shapes virtual-machine -a cpuCount -a ramSizeMb
@@ -209,7 +210,7 @@ that value (repeatable; VALUE as in --set).
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error { return a.shapes(cmd, args[0], f) },
 	}
-	cmd.Flags().StringArrayVarP(&f.attributes, "attribute", "a", nil, "attribute to combine (repeatable; default: the price-defining ones)")
+	cmd.Flags().StringArrayVarP(&f.attributes, "attribute", "a", nil, "attribute to combine (repeatable; default: the price-defining sizes)")
 	cmd.Flags().StringArrayVar(&f.where, "where", nil, "KEY=VALUE: keep the shapes with this value (repeatable)")
 	f.bind(cmd)
 	return cmd
@@ -243,12 +244,7 @@ func (a *App) shapes(cmd *cobra.Command, key string, f shapesFlags) error {
 		if err != nil {
 			return err
 		}
-		for _, at := range d.Attributes {
-			if at.IsPriceDefining != nil && *at.IsPriceDefining {
-				attrs = append(attrs, at.AttributeKey)
-			}
-		}
-		if len(attrs) == 0 {
+		if attrs = shapeAttributes(d); len(attrs) == 0 {
 			return exitcode.Usagef("product %q has no price-defining attributes: name the attributes to combine with --attribute", key)
 		}
 	}
@@ -282,6 +278,30 @@ func (a *App) shapes(cmd *cobra.Command, key string, f shapesFlags) error {
 		Data:    output.NewList(pg.Content, pg.Number, pg.Size, int64(pg.TotalElements)),
 		Headers: headers, Rows: rows, Names: names,
 	})
+}
+
+// maxShapeAttributes is how many attributes the broker combines at most.
+const maxShapeAttributes = 8
+
+// shapeAttributes are the attributes shapes combines by default: the
+// price-defining numeric ones that are not ids (sizes such as cpuCount and
+// ramSizeMb, not templateId), else the price-defining ones; at most
+// maxShapeAttributes.
+func shapeAttributes(d *emma.ProductDetail) []string {
+	var numeric, priced []string
+	for _, at := range d.Attributes {
+		if at.IsPriceDefining == nil || !*at.IsPriceDefining {
+			continue
+		}
+		priced = append(priced, at.AttributeKey)
+		if (at.ValueType == "integer" || at.ValueType == "number") && !strings.HasSuffix(at.AttributeKey, "Id") {
+			numeric = append(numeric, at.AttributeKey)
+		}
+	}
+	if len(numeric) > 0 {
+		priced = numeric
+	}
+	return priced[:min(len(priced), maxShapeAttributes)]
 }
 
 type templateFlags struct {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -212,7 +213,7 @@ func Describe(d broker.ProductAttributeDefinition) string {
 		parts = append(parts, c)
 	}
 	if d.DefaultValue != nil {
-		parts = append(parts, fmt.Sprintf("default %v", d.DefaultValue))
+		parts = append(parts, "default "+value(d.DefaultValue))
 	}
 	return strings.Join(parts, ", ")
 }
@@ -223,11 +224,11 @@ func Constraints(d broker.ProductAttributeDefinition) string {
 	var parts []string
 	switch {
 	case d.ValueMin != nil && d.ValueMax != nil:
-		parts = append(parts, fmt.Sprintf("%v..%v", *d.ValueMin, *d.ValueMax))
+		parts = append(parts, num(*d.ValueMin)+".."+num(*d.ValueMax))
 	case d.ValueMin != nil:
-		parts = append(parts, fmt.Sprintf("≥ %v", *d.ValueMin))
+		parts = append(parts, "≥ "+num(*d.ValueMin))
 	case d.ValueMax != nil:
-		parts = append(parts, fmt.Sprintf("≤ %v", *d.ValueMax))
+		parts = append(parts, "≤ "+num(*d.ValueMax))
 	}
 	if d.MaxLength != nil {
 		parts = append(parts, fmt.Sprintf("max %d chars", *d.MaxLength))
@@ -236,6 +237,17 @@ func Constraints(d broker.ProductAttributeDefinition) string {
 		parts = append(parts, "one of "+strings.Join(vals, "|"))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// num formats a bound without an exponent: 2147483647, not 2.147483647e+09.
+func num(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
+
+// value formats a default value; the empty string shows as "".
+func value(v any) string {
+	if s := fmt.Sprint(v); s != "" {
+		return s
+	}
+	return `""`
 }
 
 // Commented renders f as YAML for a person: a head comment saying how to

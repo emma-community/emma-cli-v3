@@ -373,7 +373,7 @@ func TestShapes_DefaultAttributes(t *testing.T) {
 		t.Fatalf("%d %s", r.code, r.err)
 	}
 	body := gw.Requests("POST", "{scope}/attribute-combinations")[0].Body
-	if !strings.Contains(body, `"attributeKeys":["connectorName","providerAccountId","dataCenterName","cpuType","cpuCount","ramSizeMb","templateId","spot"]`) {
+	if !strings.Contains(body, `"attributeKeys":["cpuCount","ramSizeMb"]`) {
 		t.Errorf("body %s", body)
 	}
 	if r := h.run("product", "shapes", "virtual-machine", "--where", "cpuCount"); r.code != exitcode.Usage {
@@ -525,5 +525,26 @@ func TestPlanInfo_Rows(t *testing.T) {
 	o := OrderResult{Order: &emma.Order{}, Progress: &emma.OrderProgress{Status: "completed"}}
 	if v := o.view(); len(v.Rows) != 3 {
 		t.Errorf("rows %v", v.Rows)
+	}
+}
+
+func TestShapeAttributes(t *testing.T) {
+	yes := true
+	def := func(key, typ string, priced bool) broker.ProductAttributeDefinition {
+		d := broker.ProductAttributeDefinition{AttributeKey: key, ValueType: typ}
+		if priced {
+			d.IsPriceDefining = &yes
+		}
+		return d
+	}
+	d := &emma.ProductDetail{Attributes: []broker.ProductAttributeDefinition{def("type", "string", true), def("note", "string", false)}}
+	if got := shapeAttributes(d); fmt.Sprint(got) != "[type]" {
+		t.Errorf("no numeric: %v", got)
+	}
+	for i := range 10 {
+		d.Attributes = append(d.Attributes, def(fmt.Sprint("n", i), "integer", true))
+	}
+	if got := shapeAttributes(d); len(got) != maxShapeAttributes || got[0] != "n0" {
+		t.Errorf("capped: %v", got)
 	}
 }
