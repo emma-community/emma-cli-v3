@@ -5,6 +5,7 @@
 package testutil
 
 import (
+	"bytes"
 	"embed"
 	"encoding/base64"
 	"encoding/json"
@@ -125,6 +126,7 @@ func (g *Gateway) record(next http.Handler) http.Handler {
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		g.mu.Lock()
 		g.requests = append(g.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: string(body)})
 		g.mu.Unlock()
@@ -175,16 +177,32 @@ func (g *Gateway) Requests(method, path string) []Request {
 	return out
 }
 
-// Fixture ids: the plan and order the commerce fixtures describe.
+// Fixture ids: the plan, orders, instances and presets the commerce
+// fixtures describe.
 const (
 	PlanID        = "00000000-0000-4000-8000-000000000029"
 	BlockedPlanID = "00000000-0000-4000-8000-0000000000b1"
 	OrderID       = "00000000-0000-4000-8000-000000000109"
+	// NetworkID is the network instance OrderID created.
+	NetworkID = "00000000-0000-4000-8000-00000000010a"
+	// DeleteOrderID is the order deleting NetworkID.
+	DeleteOrderID = "00000000-0000-4000-8000-00000000012a"
+	// VMID is a running virtual machine; OperateOrderID pauses, resumes or
+	// reboots it.
+	VMID           = "00000000-0000-4000-8000-000000000201"
+	OperateOrderID = "00000000-0000-4000-8000-000000000202"
+	// PresetID is a preset of the list; CreatedPresetID the one preset
+	// create answers.
+	PresetID        = "00000000-0000-4000-8000-00000000010e"
+	CreatedPresetID = "00000000-0000-4000-8000-000000000301"
 )
 
 // Commerce installs the happy path of the /v2 routes: the catalogue (the
 // network and a virtual-machine product), placement, a plan check, a plan
-// saved as PlanID, its order OrderID accepted, and that order completed.
+// saved as PlanID, its order OrderID accepted, and that order completed;
+// the orders list and OrderID's changes; the instances list, NetworkID and
+// VMID with their operations, and their day-2 orders accepted and
+// completed; the presets list, PresetID, a preset create and delete.
 func (g *Gateway) Commerce() {
 	g.On("GET", "/v2/products", Reply(200, "products.json"))
 	g.On("GET", "/v2/products/network", Reply(200, "product-network.json"))
@@ -198,8 +216,39 @@ func (g *Gateway) Commerce() {
 	g.On("GET", "{scope}/deployment-plans/"+PlanID, Reply(200, "plan-created.json"))
 	g.On("DELETE", "{scope}/deployment-plans/"+PlanID, Reply(204, ""))
 	g.On("DELETE", "{scope}/deployment-plans/"+BlockedPlanID, Reply(204, ""))
-	g.On("POST", "{scope}/orders", Reply(201, "order-accepted.json"))
+	g.On("POST", "{scope}/orders", Orders(Reply(201, "order-accepted.json"), Reply(201, "order-operate-accepted.json"),
+		Reply(201, "order-delete-accepted.json")))
+	g.On("GET", "{scope}/orders", Reply(200, "orders.json"))
 	g.On("GET", "{scope}/orders/"+OrderID, Reply(200, "order-status-completed.json"))
+	g.On("GET", "{scope}/orders/"+OrderID+"/product-instance-changes", Reply(200, "order-changes.json"))
+	g.On("GET", "{scope}/orders/"+DeleteOrderID, Reply(200, "order-delete-completed.json"))
+	g.On("GET", "{scope}/orders/"+OperateOrderID, Reply(200, "order-operate-completed.json"))
+	g.On("GET", "{scope}/product-instances", Reply(200, "instances.json"))
+	g.On("GET", "{scope}/product-instances/"+NetworkID, Reply(200, "instance.json"))
+	g.On("GET", "{scope}/product-instances/"+NetworkID+"/operations", Reply(200, "instance-operations.json"))
+	g.On("GET", "{scope}/product-instances/"+VMID, Reply(200, "instance-vm-on.json"))
+	g.On("GET", "{scope}/product-instances/"+VMID+"/operations", Reply(200, "instance-vm-operations.json"))
+	g.On("GET", "/v2/presets", Reply(200, "presets.json"))
+	g.On("GET", "/v2/presets/"+PresetID, Reply(200, "preset.json"))
+	g.On("POST", "/v2/presets", Reply(201, "preset-created.json"))
+	g.On("DELETE", "/v2/presets/"+CreatedPresetID, Reply(204, ""))
+	g.On("DELETE", "/v2/presets/"+PresetID, Reply(204, ""))
+}
+
+// Orders answers POST …/orders by the body: an order from a plan with
+// fromPlan, an inline DELETE with del, any other inline order with inline.
+func Orders(fromPlan, inline, del http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.Contains(string(body), `"deploymentPlanId"`):
+			fromPlan(w, r)
+		case strings.Contains(string(body), `"operationType":"DELETE"`):
+			del(w, r)
+		default:
+			inline(w, r)
+		}
+	}
 }
 
 //go:embed testdata/*.json
