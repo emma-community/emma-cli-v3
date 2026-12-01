@@ -138,7 +138,7 @@ With both credential variables set, no config file is needed at all.
 | `emma product get KEY` | a product and its attribute definitions |
 | `emma product schema KEY` | the JSON Schema of a product's attributes (`-o json`) |
 | `emma product shapes KEY` | valid attribute combinations, e.g. vCPU × RAM (`-a ATTR`, `--where KEY=VALUE`) |
-| `emma product template KEY` | a starter plan file (`--provider`, `--location`, `--template`, `--name`) |
+| `emma product template KEY` | a starter plan file: the product and every line the platform says it needs, linked (`--provider`, `--location`, `--template`, `--name`, `--set`, `--use`) |
 | `emma plan check -f FILE` | what the plan would be: price, limits, prerequisites, blockers; saves nothing |
 | `emma plan create -f FILE` | save the plan; shows the same and the plan id |
 | `emma plan get ID` / `plan list` | a saved plan / the project's plans |
@@ -268,8 +268,28 @@ A line without `ephemeralId` gets a fresh one. Every other line field
 
 ### `product template`
 
-Prints one CREATE line of the product with its mandatory attributes. Each
-value comes from, in order:
+Prints a CREATE line of the product with its mandatory attributes and, after
+it, a line for every product the platform says it needs to be ordered. Needs
+MANAGE; saves nothing.
+
+The platform decides the other lines; the CLI knows no product:
+
+- the products **created with it**, from its configuration resolution: a
+  virtual machine's system volume;
+- its **prerequisites**, closed, from its prerequisite resolution: a
+  machine's security group and subnet, the subnet's subnetwork, the
+  subnetwork's network, and the rule the group is created with. The platform
+  looks in the project first: a prerequisite it finds there is linked by
+  instance id (`counterpartProductInstanceId`), not created, and the head
+  comment lists it under "Reused".
+
+Each line gets the platform's `ephemeralId` and the `links[]` it states
+(`side` and `counterpartEphemeralId`, on the line that hangs off the other),
+and the values the platform settled for it (connector, provider account and
+data centre carried over from the product, values it derived). A network
+needs nothing: its file is one line, as before.
+
+Each remaining value comes from, in order:
 
 1. **placement**: `--provider` and `--location` (a location code such as
    `eu-west-3`, or its id) fill `connectorName` (the provider code in lower
@@ -279,25 +299,58 @@ value comes from, in order:
    the first; it fills `templateId` and `driverProfile`. Without both flags
    nothing is placed; an unknown location lists the provider's codes.
 2. the `name` attribute: `--name`, else `KEY-xxxxxx` (random); `--name` also
-   names the plan.
+   names the plan. The other lines are named `NAME-THEIRKEY`.
 3. the attribute's default.
 4. a placeholder `<required: TYPE>`, which `plan check`, `plan create` and
-   `apply` refuse to send until it is replaced.
+   `apply` refuse to send until it is replaced, naming the `--set` path.
+   Values no one publishes a default for stay placeholders: a subnet's `cidr`
+   (for example `10.20.0.0/24`) is yours to choose.
 
-The table output is commented YAML that lists the optional attributes; `-o
-yaml` and `-o json` print the bare document.
+`--set products[LINE].attributes.KEY=VALUE` (repeatable; `LINE` an index, a
+productKey or `*`, as below) sets a value in the file. The product's own
+values are set **before** the platform is asked and sent to it, so what it
+derives from them is filled on the other lines: a Hetzner machine's
+`providerComputeType` decides its volume's `sizeGb` and `providerDiskType`.
+The rest are set once the lines are there.
+
+`--use KEY=INSTANCE_ID` (repeatable) links to a running instance of product
+`KEY` instead of the line the platform added: the lines that linked to that
+line link to the instance, and the lines only it needed (the chain above it,
+the members created with it) are left out. `--use subnet=ID` leaves out the
+subnet, its subnetwork and its network. A product created with another (a
+machine's volume) cannot be reused. Where the platform already reuses an
+instance of `KEY`, `--use` replaces it.
+
+The table output is commented YAML: its head lists each line, what it is for
+(created with, or needed by, which line) and its open values, the reused
+instances and the product's optional attributes; each link names the line it
+points at. `-o yaml` and `-o json` print the bare document.
+
+```sh
+emma product template virtual-machine --provider HETZNER --location hel1 --name web \
+  --set 'products[virtual-machine].attributes.providerAccountId=ACCOUNT_ID' \
+  --set 'products[virtual-machine].attributes.providerComputeType=cx23' \
+  --set 'products[virtual-machine].attributes.cpuType=SHARED' \
+  --set 'products[virtual-machine].attributes.cpuCount=2' \
+  --set 'products[virtual-machine].attributes.ramSizeMb=4096' > vm.yaml
+emma plan check -f vm.yaml --set 'products[subnet].attributes.cidr=10.20.0.0/24'
+```
 
 ### `--set PATH=VALUE`
 
 Overrides one value of the plan file before it is sent; repeatable, applied
 in order.
 
-- `PATH` is map keys separated by `.`, each optionally followed by `[N]` list
-  indexes, from 0: `name`, `products[0].attributes.cpuCount`,
-  `products[0].attributes.tags[1]`. A missing key is created (a list when an
-  index follows); `[N]` one past the end appends. Keys cannot contain `.`,
-  `[` or `]`. Use the attribute map form of the file to set attributes by
-  key.
+- `PATH` is map keys separated by `.`, each optionally followed by list
+  selectors in brackets: `[N]` an index from 0
+  (`products[0].attributes.cpuCount`, `products[0].attributes.tags[1]`);
+  `[KEY]` the one element whose `productKey` is `KEY`
+  (`products[subnet].attributes.cidr`; none or several is an error); `[*]`
+  every element where the rest of the path already exists
+  (`products[*].attributes.providerAccountId`: fills the lines that have the
+  attribute, adds it to none). A missing key is created (a list when an index
+  follows); `[N]` one past the end appends. Keys cannot contain `.`, `[` or
+  `]`. Use the attribute map form of the file to set attributes by key.
 - `VALUE` is one YAML value: `4` and `true` and `null` are typed, `[a, b]` is
   a list, `{k: v}` a map, anything else a string. Quote it to force a string:
   `--set 'products[0].attributes.name="007"'`. An empty value is `""`.

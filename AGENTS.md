@@ -61,23 +61,32 @@ emma auth logout --context dev --yes -o json
 ### Create something: template → --set → check → apply
 
 ```sh
-# 1. A starter plan file; placement from --provider/--location.
-emma product template virtual-machine --provider AWS --location eu-west-3 \
-  --name agent-vm -o yaml > vm.yaml
-
-# 2. What may each attribute be? (JSON Schema; enum, minimum, maximum, required)
+# 1. What may each attribute be? (JSON Schema; enum, minimum, maximum, required)
 emma product schema virtual-machine -o json
 emma product shapes virtual-machine -o json          # valid cpuCount × ramSizeMb pairs
 
-# 3. Fill the "<required: …>" placeholders with --set (or edit the file),
+# 2. A plan file of the machine and every line the platform says it needs
+#    (volume, security group, subnet, subnetwork, network…), linked. Set the
+#    machine's own values here: the platform derives the other lines' values
+#    from them (the volume's size and disk type from the compute type).
+VM='products[virtual-machine].attributes'
+emma product template virtual-machine --provider HETZNER --location hel1 --name agent-vm \
+  --set "$VM.providerAccountId=…" --set "$VM.providerComputeType=cx23" \
+  --set "$VM.cpuType=SHARED" --set "$VM.cpuCount=2" --set "$VM.ramSizeMb=4096" \
+  -o yaml > vm.yaml
+#    Reuse a running instance instead of creating it, and what only it needed:
+#    add --use subnet=INSTANCE_ID (any productKey of a line).
+
+# 3. Fill what is left ("<required: …>"; plan check names the --set path),
 #    and check: saves nothing, exits 0 when the check ran.
-emma plan check -f vm.yaml -o json \
-  --set 'products[0].attributes.providerAccountId=…' \
-  --set 'products[0].attributes.cpuCount=2' --set 'products[0].attributes.ramSizeMb=4096'
+emma plan check -f vm.yaml -o json --set 'products[subnet].attributes.cidr=10.20.0.0/24'
 #    Go on only if .isExecutable is true; else read .blockers and .openAttributes.
+#    Address lines by productKey (products[subnet]) or index; products[*].attributes.KEY
+#    sets KEY on every line that has it.
 
 # 4. Save, order and wait, with the same --set flags.
-emma apply -f vm.yaml --set … --yes --wait --timeout 30m -o json
+emma apply -f vm.yaml --set 'products[subnet].attributes.cidr=10.20.0.0/24' \
+  --yes --wait --timeout 30m -o json
 #    stdout: {"plan": …, "order": {"orderId": …}, "progress": {"status": "completed"}}
 ```
 
