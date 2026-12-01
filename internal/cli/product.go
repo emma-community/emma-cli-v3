@@ -338,7 +338,7 @@ The table output is commented YAML; -o yaml and -o json print the same
 document without comments; -o name prints the product key.`,
 		Example: `  emma product template network --name my-net > net.yaml
   emma product template virtual-machine --provider AWS --location eu-west-3 > vm.yaml
-  emma plan check -f vm.yaml --set products[0].attributes.cpuCount=2`,
+  emma plan check -f vm.yaml --set 'products[0].attributes.cpuCount=2'`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error { return a.template(cmd, args[0], f) },
 	}

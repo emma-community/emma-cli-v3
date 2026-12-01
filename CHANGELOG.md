@@ -21,3 +21,12 @@ Scaffold on `emma-go-sdk-v3` v0.1.0.
 - Global `-o table|json|yaml|name`, `--context`, `--yes`, `--config`.
 - Exit codes 0–6 and the JSON error document on stderr.
 - No prompts without a terminal.
+- `emma product list|get|schema|shapes|template`: the catalogue, attribute
+  JSON Schema, valid attribute combinations and starter plan files with
+  placement from `--provider`/`--location`/`--template`.
+- `emma plan check|create|get|list|delete|order` and `emma apply -f`: plan
+  files (YAML/JSON) with `--set PATH=VALUE` overrides; price, limit breaches,
+  prerequisites and blockers in the plan output; ordering by projection token
+  with a re-confirmation on 409 that `--yes` never skips; `--wait` and
+  `--timeout` with exit codes 0, 3, 4 and 5; `apply --dry-run`.
+- JSON output no longer HTML-escapes `<`, `>` and `&`.

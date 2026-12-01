@@ -102,7 +102,7 @@ adds, blockers and the attributes still open. Needs MANAGE.
 It exits 0 when the check ran, even if the plan cannot be ordered:
 -o json carries isExecutable and blockers.` + fileLong,
 		Example: `  emma plan check -f net.yaml
-  emma plan check -f vm.yaml --set products[0].attributes.cpuCount=4 -o json`,
+  emma plan check -f vm.yaml --set 'products[0].attributes.cpuCount=4' -o json`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return a.check(cmd, f) },
 	}

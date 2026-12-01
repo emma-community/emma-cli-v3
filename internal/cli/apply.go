@@ -38,7 +38,7 @@ terminal it exits 2 and keeps the plan, so you can review it and run
 -o json prints {plan, order, progress}: the SDK's Plan, Order and, with
 --wait, the order's last status.` + waitLong + fileLong,
 		Example: `  emma apply -f net.yaml
-  emma apply -f vm.yaml --set products[0].attributes.cpuCount=4 --yes --wait -o json
+  emma apply -f vm.yaml --set 'products[0].attributes.cpuCount=4' --yes --wait -o json
   emma apply -f vm.yaml --dry-run`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

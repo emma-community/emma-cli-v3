@@ -10,8 +10,8 @@ API** (`/external/v2`), built on
 ([`emma-cli`](https://github.com/emma-community/emma-cli)) drives the legacy API
 and stays separate; the two do not share a config file.
 
-This is the scaffold: login, contexts, `whoami`, `version` and shell completion.
-The resource nouns (products, plans, orders, instances, presets) arrive next.
+It covers login, contexts, `whoami`, the product catalogue, deployment plans
+and `apply`. Orders, product instances and presets arrive next.
 
 ## Install from source
 
@@ -86,9 +86,105 @@ With both credential variables set, no config file is needed at all.
 | `emma whoami` | company, project group, project and permission level |
 | `emma version` | CLI, SDK and Go versions |
 | `emma completion bash\|zsh\|fish\|powershell` | shell completion script |
+| `emma product list` | the products the platform offers (`--page`, `--size`) |
+| `emma product get KEY` | a product and its attribute definitions |
+| `emma product schema KEY` | the JSON Schema of a product's attributes (`-o json`) |
+| `emma product shapes KEY` | valid attribute combinations, e.g. vCPU × RAM (`-a ATTR`, `--where KEY=VALUE`) |
+| `emma product template KEY` | a starter plan file (`--provider`, `--location`, `--template`, `--name`) |
+| `emma plan check -f FILE` | what the plan would be: price, limits, prerequisites, blockers; saves nothing |
+| `emma plan create -f FILE` | save the plan; shows the same and the plan id |
+| `emma plan get ID` / `plan list` | a saved plan / the project's plans |
+| `emma plan delete ID` | delete a plan (asks; `--yes` without a terminal) |
+| `emma plan order ID` | order a saved plan (asks; `--projection-token`, `--wait`, `--timeout`) |
+| `emma apply -f FILE` | create the plan, show it, ask, order (`--yes`, `--wait`, `--timeout`, `--dry-run`) |
 
-Global flags: `-o table|json|yaml|name` (default `table`), `--context NAME`,
+Commands that read a plan file take `-f FILE` (`-` for stdin) and `--set
+PATH=VALUE` (repeatable). Global flags: `-o table|json|yaml|name` (default `table`), `--context NAME`,
 `--yes`/`-y`, `--config PATH`.
+
+## Creating things: plan, then order
+
+Every create goes through a **deployment plan**: a saved, priced set of
+product lines, ordered as a whole. Price, limit checks and prerequisites are
+not commands of their own; they show in `plan check` and `plan create`.
+
+```sh
+emma product template network --name my-net > net.yaml   # a starter plan file
+emma plan check -f net.yaml                                # the dry run: saves nothing
+emma apply -f net.yaml --wait                              # save, show price, ask, order, wait
+```
+
+`apply` is `plan create`, a confirmation and `plan order`. If the saved plan
+cannot be ordered, or you decline, `apply` deletes the plan it saved.
+
+The order names the plan's **projection token**, so what is ordered is what
+was shown. If the plan changed in between (an edit, a re-price), the broker
+refuses with 409; the CLI shows the plan as it is now and asks again. With
+`--yes`, or without a terminal, it never orders a changed plan: it exits 2,
+and under `-o json` the error's `details.plan` is the new plan.
+
+Writes return the order at once. `--wait` polls it until it completes (exit
+0), fails (3) or `--timeout` (default `30m`) passes while it runs (4); it
+behaves the same with or without a terminal. Exit 5 means the order may or
+may not have been placed: check before ordering again.
+
+### Plan files
+
+YAML or JSON:
+
+```yaml
+name: my-net                  # the plan's name
+description: optional
+products:                     # one or more product lines
+  - productKey: network
+    operationType: CREATE     # default CREATE; also RESIZE, DELETE, CLONE
+    attributes:               # KEY: VALUE, or the SDK's [{attributeKey, value}]
+      name: my-net
+```
+
+A line without `ephemeralId` gets a fresh one. Every other line field
+(`quantity`, `productInstanceId`, `links`, `answeredRelations`,
+`linkOperations`, `operationAttributes`, `origin`) is the SDK's
+`PlanProductWrite` field as it is. Unknown fields are an error.
+
+### `product template`
+
+Prints one CREATE line of the product with its mandatory attributes. Each
+value comes from, in order:
+
+1. **placement**: `--provider` and `--location` (a location code such as
+   `eu-west-3`, or its id) fill `connectorName` (the provider code in lower
+   case), `dataCenterName` (the location code) and `locationId`. A product
+   with `templateId` also gets an OS template orderable there: `--template ID`,
+   else the first one without a driver build (`driverProfile` `NONE`), else
+   the first; it fills `templateId` and `driverProfile`. Without both flags
+   nothing is placed; an unknown location lists the provider's codes.
+2. the `name` attribute: `--name`, else `KEY-xxxxxx` (random); `--name` also
+   names the plan.
+3. the attribute's default.
+4. a placeholder `<required: TYPE>`, which `plan check`, `plan create` and
+   `apply` refuse to send until it is replaced.
+
+The table output is commented YAML that lists the optional attributes; `-o
+yaml` and `-o json` print the bare document.
+
+### `--set PATH=VALUE`
+
+Overrides one value of the plan file before it is sent; repeatable, applied
+in order.
+
+- `PATH` is map keys separated by `.`, each optionally followed by `[N]` list
+  indexes, from 0: `name`, `products[0].attributes.cpuCount`,
+  `products[0].attributes.tags[1]`. A missing key is created (a list when an
+  index follows); `[N]` one past the end appends. Keys cannot contain `.`,
+  `[` or `]`. Use the attribute map form of the file to set attributes by
+  key.
+- `VALUE` is one YAML value: `4` and `true` and `null` are typed, `[a, b]` is
+  a list, `{k: v}` a map, anything else a string. Quote it to force a string:
+  `--set 'products[0].attributes.name="007"'`. An empty value is `""`.
+
+Quote the expression in zsh and other shells that expand `[…]`. A bad path
+or value exits 1.
 
 ## Output
 
@@ -122,7 +218,8 @@ error code or the CLI's (`USAGE`, `AUTH`, `TIMEOUT`, `OUTCOME_UNKNOWN`,
 | 6 | authentication or permission: no or wrong credentials, HTTP 401/403 |
 
 The mapping from SDK errors lives in [`internal/exitcode`](internal/exitcode/exitcode.go).
-Codes 3–5 come with the order commands.
+A plan that was saved but cannot be ordered exits 2 with code
+`PLAN_NOT_EXECUTABLE` and its blockers in `details`.
 
 ## No prompts without a terminal
 
@@ -139,6 +236,12 @@ instead, with exit 1 and the flag to pass: `--yes` for confirmations,
 | `emma auth whoami` | `emma whoami` |
 | `-o table\|json\|yaml\|wide` | `-o table\|json\|yaml\|name` |
 | `emma vm …`, `emma spot …`, `emma k8s …` | product instances, arriving with the nouns; no `vm` aliases |
+| `emma provider list` | `emma product list`: v3 lists what can be ordered, not providers |
+| `emma vm vm-configs`, `emma volume volume-configs` | `emma product shapes virtual-machine`, `emma product shapes data-volume` |
+| `emma provider datacenter-list`, `location-list`, `os-list` | `emma product template KEY --provider P --location L [--template ID]` picks and checks them |
+| `emma vm create --name … --vcpu …` | `emma product template virtual-machine … > vm.yaml`, then `emma apply -f vm.yaml --set …` |
+| (no dry run) | `emma plan check -f FILE`, or `emma apply --dry-run` |
+| `emma vm create` then `emma vm wait` | `emma apply -f FILE --wait` |
 
 ## Development
 
