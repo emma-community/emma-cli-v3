@@ -9,6 +9,7 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -199,7 +200,9 @@ const (
 
 // Commerce installs the happy path of the /v2 routes: the catalogue (the
 // network and a virtual-machine product, and the products a machine needs),
-// placement, the configuration and prerequisite resolutions ([Resolution]), a plan check, a plan
+// placement, the configuration and prerequisite resolutions ([Resolution]),
+// the combinations ([Combinations]), the orderable providers and their
+// accounts ([AccountResolution]), the prices ([Prices]), a plan check, a plan
 // saved as PlanID, its order OrderID accepted, and that order completed;
 // the orders list and OrderID's changes; the instances list, NetworkID and
 // VMID with their operations, and their day-2 orders accepted and
@@ -215,7 +218,9 @@ func (g *Gateway) Commerce() {
 	g.On("POST", "{scope}/prerequisite-resolutions", Resolution("prerequisite"))
 	g.On("GET", "/v2/orderable-locations", Reply(200, "orderable-locations.json"))
 	g.On("GET", "/v2/orderable-templates", Reply(200, "orderable-templates.json"))
-	g.On("POST", "{scope}/attribute-combinations", Reply(200, "combinations-vm.json"))
+	g.On("POST", "{scope}/attribute-combinations", Combinations())
+	g.On("GET", "{scope}/orderable-providers", Reply(200, "orderable-providers.json"))
+	g.On("POST", "{scope}/prices", Prices())
 	g.On("POST", "{scope}/deployment-plan-checks", Reply(200, "plan-check.json"))
 	g.On("POST", "{scope}/deployment-plans", Reply(201, "plan-created.json"))
 	g.On("GET", "{scope}/deployment-plans", Reply(200, "plans.json"))
@@ -245,16 +250,19 @@ func (g *Gateway) Commerce() {
 // of the body: testdata/{kind}-resolution-vm.json for a virtual-machine,
 // recorded on dev for a Hetzner machine whose line is
 // 00000000-0000-4000-8000-0000000e0001 (scrubbed: aws, af-south-1); for
-// any other product, an answer that adds nothing.
+// any other product, an answer that adds nothing. A configuration
+// resolution whose only values are connectorName (the provider account
+// lookup) is answered by [AccountResolution] with [Accounts].
 func Resolution(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Products []struct {
-				EphemeralID string `json:"ephemeralId"`
-				ProductKey  string `json:"productKey"`
-			} `json:"products"`
+		raw, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		var body resolutionBody
+		_ = json.Unmarshal(raw, &body)
+		if kind == "configuration" && body.accountLookup() {
+			AccountResolution(Accounts)(w, r)
+			return
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
 		if len(body.Products) > 0 && body.Products[0].ProductKey == "virtual-machine" {
 			Reply(200, kind+"-resolution-vm.json")(w, r)
 			return
@@ -270,6 +278,121 @@ func Resolution(kind string) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"products": products, "autoResolvedAttributes": []any{},
 			"openAttributes": []any{}, "resolvedByUserAttributes": []any{}})
+	}
+}
+
+type resolutionBody struct {
+	Products []struct {
+		EphemeralID string `json:"ephemeralId"`
+		ProductKey  string `json:"productKey"`
+	} `json:"products"`
+	Attributes []struct {
+		AttributeKey string `json:"attributeKey"`
+		EphemeralID  string `json:"ephemeralId"`
+		Value        any    `json:"value"`
+	} `json:"attributes"`
+}
+
+// accountLookup reports whether b is the provider account lookup: every
+// value a connectorName.
+func (b resolutionBody) accountLookup() bool {
+	for _, a := range b.Attributes {
+		if a.AttributeKey != "connectorName" {
+			return false
+		}
+	}
+	return len(b.Attributes) > 0
+}
+
+// Accounts are the fake project group's provider accounts per connector:
+// one (derived) for aws and azure, two (left open) for gcp, none for ovh.
+// The aws account is the one the machine fixtures carry.
+var Accounts = map[string][]string{
+	"aws":   {"00000000-0000-4000-8000-000000000701"},
+	"azure": {"00000000-0000-4000-8000-000000000702"},
+	"gcp":   {"00000000-0000-4000-8000-000000000703", "00000000-0000-4000-8000-000000000704"},
+}
+
+// AccountResolution answers the provider account lookup, a configuration
+// resolution of virtual-machine lines each with only connectorName fixed,
+// as dev does: a connector with one account gets it as providerAccountId
+// resolvedBy DERIVED; one with several leaves providerAccountId open, its
+// permittedValues the candidates; one with none, open and empty.
+func AccountResolution(accounts map[string][]string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body resolutionBody
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		products, auto, open := []any{}, []any{}, []any{}
+		for _, p := range body.Products {
+			products = append(products, map[string]any{"ephemeralId": p.EphemeralID, "productKey": p.ProductKey, "productName": "Virtual Machine",
+				"nodeVersionId": "00000000-0000-4000-8000-0000000006f1", "quantity": 1, "isFromRequest": true, "quantityRequired": 1,
+				"quantityToCreate": 1, "edges": []any{}})
+		}
+		for _, a := range body.Attributes {
+			ids := accounts[fmt.Sprint(a.Value)]
+			if ids == nil {
+				ids = []string{}
+			}
+			if len(ids) == 1 {
+				auto = append(auto, map[string]any{"ephemeralId": a.EphemeralID, "attributeKey": "providerAccountId",
+					"displayName": "Provider Account", "value": ids[0], "isEditable": true, "permittedValues": ids, "resolvedBy": "DERIVED"})
+				continue
+			}
+			open = append(open, map[string]any{"ephemeralId": a.EphemeralID, "attributeKey": "providerAccountId",
+				"displayName": "Provider Account", "isMandatory": true, "isPriceDefining": false, "isDisabled": false, "permittedValues": ids})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"products": products, "autoResolvedAttributes": auto, "openAttributes": open,
+			"resolvedByUserAttributes": []any{}})
+	}
+}
+
+// Combinations answers POST …/attribute-combinations: the compute types
+// at a location (testdata/combinations-vm-types.json, shaped like dev's
+// Hetzner hel1 answer, scrubbed to aws af-south-1) when the body combines
+// providerComputeType, else the machine's cpu and ram shapes.
+func Combinations() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), `"providerComputeType"`) {
+			Reply(200, "combinations-vm-types.json")(w, r)
+			return
+		}
+		Reply(200, "combinations-vm.json")(w, r)
+	}
+}
+
+// Prices answers POST …/prices by the cpuType of the first line:
+// testdata/price-vm-{shared,standard,hpc}.json (shaped like dev's answers
+// for a machine and its system volume, scrubbed), SHARED when the line has
+// none. {{line0}} and {{line1}} in the fixture are the request's first two
+// lines' ephemeralIds.
+func Prices() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Products []struct {
+				EphemeralID string `json:"ephemeralId"`
+				Attributes  []struct {
+					AttributeKey string `json:"attributeKey"`
+					Value        any    `json:"value"`
+				} `json:"attributes"`
+			} `json:"products"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		cpuType := "shared"
+		for i, p := range body.Products {
+			for _, a := range p.Attributes {
+				if i == 0 && a.AttributeKey == "cpuType" {
+					cpuType = strings.ToLower(fmt.Sprint(a.Value))
+				}
+			}
+		}
+		out := string(Fixture("price-vm-" + cpuType + ".json"))
+		for i, p := range body.Products {
+			out = strings.ReplaceAll(out, fmt.Sprintf("{{line%d}}", i), p.EphemeralID)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(out))
 	}
 }
 

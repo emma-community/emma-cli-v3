@@ -117,7 +117,7 @@ Every command takes -o json for programs; exit codes are a contract
 	_ = root.RegisterFlagCompletionFunc("context", completion.ContextNames(a.loadConfig, -1))
 
 	root.AddCommand(a.authCmd(), a.configCmd(), a.whoamiCmd(), a.versionCmd(), a.completionCmd(),
-		a.productCmd(), a.planCmd(), a.applyCmd(), a.orderCmd(), a.instanceCmd(), a.presetCmd())
+		a.productCmd(), a.providerCmd(), a.planCmd(), a.applyCmd(), a.orderCmd(), a.instanceCmd(), a.presetCmd())
 	return root
 }
 

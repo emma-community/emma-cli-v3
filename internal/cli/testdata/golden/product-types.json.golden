@@ -1,0 +1,154 @@
+exit: 0
+--- stdout
+{
+  "items": [
+    {
+      "values": [
+        {
+          "attributeKey": "providerComputeType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": "t3.small"
+        },
+        {
+          "attributeKey": "cpuType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": "SHARED"
+        },
+        {
+          "attributeKey": "cpuCount",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": 2
+        },
+        {
+          "attributeKey": "ramSizeMb",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": 4096
+        }
+      ]
+    },
+    {
+      "values": [
+        {
+          "attributeKey": "providerComputeType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": "t4g.small"
+        },
+        {
+          "attributeKey": "cpuType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": "SHARED"
+        },
+        {
+          "attributeKey": "cpuCount",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": 2
+        },
+        {
+          "attributeKey": "ramSizeMb",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": 4096
+        }
+      ]
+    },
+    {
+      "values": [
+        {
+          "attributeKey": "providerComputeType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": "t3.micro"
+        },
+        {
+          "attributeKey": "cpuType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": "SHARED"
+        },
+        {
+          "attributeKey": "cpuCount",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": 1
+        },
+        {
+          "attributeKey": "ramSizeMb",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": 2048
+        }
+      ]
+    },
+    {
+      "values": [
+        {
+          "attributeKey": "providerComputeType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": "t3.medium"
+        },
+        {
+          "attributeKey": "cpuType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": "SHARED"
+        },
+        {
+          "attributeKey": "cpuCount",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": 2
+        },
+        {
+          "attributeKey": "ramSizeMb",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": 4096
+        }
+      ]
+    },
+    {
+      "values": [
+        {
+          "attributeKey": "providerComputeType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": "c5.large"
+        },
+        {
+          "attributeKey": "cpuType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": "HPC"
+        },
+        {
+          "attributeKey": "cpuCount",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": 2
+        },
+        {
+          "attributeKey": "ramSizeMb",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": 8192
+        }
+      ]
+    },
+    {
+      "values": [
+        {
+          "attributeKey": "providerComputeType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": "t3.xlarge"
+        },
+        {
+          "attributeKey": "cpuType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": "SHARED"
+        },
+        {
+          "attributeKey": "cpuCount",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": 8
+        },
+        {
+          "attributeKey": "ramSizeMb",
+          "ephemeralId": "00000000-0000-4000-8000-000000000027",
+          "value": 16384
+        }
+      ]
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "total": 6
+}
+--- stderr

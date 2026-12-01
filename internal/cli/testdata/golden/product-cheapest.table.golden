@@ -1,0 +1,8 @@
+exit: 0
+--- stdout
+PROVIDER   LOCATION       TYPE            CPU TYPE   CPU   RAM MB   MONTHLY
+AWS        af-south-1     t3.small        SHARED     2     4096     5.49 EUR
+AWS        eu-west-3      t3.micro        SHARED     2     1024     5.49 EUR
+GCP        europe-west1   n2-standard-2   STANDARD   2     8192     10.24 EUR
+AZURE      westeurope     B1ms            SHARED     1     2048     19.49 EUR
+--- stderr

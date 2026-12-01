@@ -1,0 +1,49 @@
+exit: 0
+--- stdout
+{
+  "items": [
+    {
+      "providerCode": "AWS",
+      "connectorName": "aws",
+      "accountRequired": true,
+      "providerAccountId": "00000000-0000-4000-8000-000000000701",
+      "providerAccountIds": [
+        "00000000-0000-4000-8000-000000000701"
+      ]
+    },
+    {
+      "providerCode": "AZURE",
+      "connectorName": "azure",
+      "accountRequired": true,
+      "providerAccountId": "00000000-0000-4000-8000-000000000702",
+      "providerAccountIds": [
+        "00000000-0000-4000-8000-000000000702"
+      ]
+    },
+    {
+      "providerCode": "GCP",
+      "connectorName": "gcp",
+      "accountRequired": true,
+      "providerAccountIds": [
+        "00000000-0000-4000-8000-000000000703",
+        "00000000-0000-4000-8000-000000000704"
+      ]
+    },
+    {
+      "providerCode": "MEGAPORT",
+      "connectorName": "megaport",
+      "accountRequired": false,
+      "providerAccountIds": []
+    },
+    {
+      "providerCode": "OVH",
+      "connectorName": "ovh",
+      "accountRequired": true,
+      "providerAccountIds": []
+    }
+  ],
+  "page": 0,
+  "size": 5,
+  "total": 5
+}
+--- stderr

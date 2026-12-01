@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+PROVIDER   LOCATION       TYPE            CPU TYPE   CPU   RAM MB   MONTHLY
+GCP        europe-west1   n2-standard-2   STANDARD   2     8192     10.24 EUR
+AWS        af-south-1     m5.large        STANDARD   2     8192     70.08 EUR
+--- stderr

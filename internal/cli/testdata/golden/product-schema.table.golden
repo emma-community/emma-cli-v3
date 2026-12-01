@@ -1,16 +1,17 @@
 exit: 0
 --- stdout
-ATTRIBUTE           TYPE      REQUIRED   PRICE   DEFAULT    CONSTRAINTS
-connectorName       string    yes        yes                
-providerAccountId   string    yes        yes                
-dataCenterName      string    yes        yes                
-locationId          string    no         no                 
-name                string    yes        no                 max 255 chars
-cpuType             string    yes        yes     STANDARD   one of SHARED|STANDARD|HPC
-cpuCount            integer   yes        yes                1..64
-ramSizeMb           integer   yes        yes                
-templateId          integer   no         yes                
-driverProfile       string    no         no      NONE       
-spot                boolean   no         yes     false      one of false|true
-tags                list      no         no                 
+ATTRIBUTE             TYPE      REQUIRED   PRICE   DEFAULT    CONSTRAINTS
+connectorName         string    yes        yes                
+providerAccountId     string    yes        yes                
+dataCenterName        string    yes        yes                
+locationId            string    no         no                 
+name                  string    yes        no                 max 255 chars
+cpuType               string    yes        yes     STANDARD   one of SHARED|STANDARD|HPC
+cpuCount              integer   yes        yes                1..64
+ramSizeMb             integer   yes        yes                
+templateId            integer   no         yes                
+driverProfile         string    no         no      NONE       
+providerComputeType   string    yes        yes                
+spot                  boolean   no         yes     false      one of false|true
+tags                  list      no         no                 
 --- stderr

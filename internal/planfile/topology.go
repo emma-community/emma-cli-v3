@@ -335,11 +335,17 @@ func (f *File) settleRoot(a *answer) {
 	}
 	var attrs Attrs
 	for _, d := range m.detail.Attributes {
+		o, ok := open[d.AttributeKey]
 		if i := slices.IndexFunc(line.Attributes, func(at Attr) bool { return at.Key == d.AttributeKey }); i >= 0 {
-			attrs = append(attrs, line.Attributes[i])
+			at := line.Attributes[i]
+			// A placeholder the platform left open names what it may be.
+			if def, must := mandatoryHere(d, o, ok); must && IsPlaceholder(at.Value) && len(permitted(def)) > 0 {
+				at.Value = Placeholder(def)
+				m.setDef(def)
+			}
+			attrs = append(attrs, at)
 			continue
 		}
-		o, ok := open[d.AttributeKey]
 		if def, must := mandatoryHere(d, o, ok); must {
 			attrs = append(attrs, Attr{d.AttributeKey, Placeholder(def)})
 			m.setDef(def)

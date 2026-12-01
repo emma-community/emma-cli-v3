@@ -27,7 +27,8 @@ exit: 0
         "cpuCount": "<required: integer>",
         "ramSizeMb": "<required: integer>",
         "templateId": 49,
-        "driverProfile": "NONE"
+        "driverProfile": "NONE",
+        "providerComputeType": "<required: string>"
       }
     },
     {

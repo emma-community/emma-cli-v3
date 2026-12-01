@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+The 2 cheapest of 4 places (--limit 0 for all):
+PROVIDER   LOCATION     TYPE       CPU TYPE   CPU   RAM MB   MONTHLY
+AWS        af-south-1   t3.small   SHARED     2     4096     5.49 EUR
+AWS        eu-west-3    t3.micro   SHARED     2     1024     5.49 EUR
+--- stderr

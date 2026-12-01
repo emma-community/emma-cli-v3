@@ -355,6 +355,7 @@ func TestTemplateTopologyRoundTrip(t *testing.T) {
 	sets := []string{"plan", "check", "-f", path, "-o", "json",
 		"--set", "products[*].attributes.providerAccountId=acc-1",
 		"--set", "products[virtual-machine].attributes.cpuCount=2", "--set", "products[virtual-machine].attributes.ramSizeMb=4096",
+		"--set", "products[virtual-machine].attributes.providerComputeType=t3.medium",
 		"--set", "products[volume].attributes.providerDiskType=SSD", "--set", "products[volume].attributes.sizeGb=40"}
 	if r := h.run(sets...); r.code != exitcode.Usage || !strings.Contains(r.err, "--set products[subnet].attributes.cidr=VALUE") {
 		t.Fatalf("cidr: %d %s", r.code, r.err)

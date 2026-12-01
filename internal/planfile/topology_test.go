@@ -136,6 +136,7 @@ func TestTopology_Recorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range []string{"products[virtual-machine].attributes.cpuCount=2", "products[virtual-machine].attributes.ramSizeMb=4",
+		"products[virtual-machine].attributes.providerComputeType=t3.medium",
 		"products[volume].attributes.providerDiskType=SSD"} {
 		if err := Set(doc, s); err != nil {
 			t.Fatal(err)

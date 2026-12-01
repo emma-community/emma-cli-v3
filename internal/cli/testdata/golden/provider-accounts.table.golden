@@ -1,0 +1,9 @@
+exit: 0
+--- stdout
+PROVIDER   CONNECTOR   ACCOUNT
+AWS        aws         00000000-0000-4000-8000-000000000701
+AZURE      azure       00000000-0000-4000-8000-000000000702
+GCP        gcp         one of 00000000-0000-4000-8000-000000000703, 00000000-0000-4000-8000-000000000704
+MEGAPORT   megaport    (none needed)
+OVH        ovh         (no account connected)
+--- stderr
