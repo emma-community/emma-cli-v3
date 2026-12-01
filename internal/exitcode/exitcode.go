@@ -114,11 +114,13 @@ func isAuth(err error) bool {
 		(strings.HasSuffix(apiErr.Path, "/v1/issue-token") || strings.HasSuffix(apiErr.Path, "/v1/refresh-token"))
 }
 
-// noAnswer reports whether err is a request that got no HTTP answer.
+// noAnswer reports whether err is a request that got no HTTP answer. It
+// matches the HTTP client's *url.Error and *net.OpError, not net.Error: a
+// syscall.Errno satisfies that interface, so a local file error would match.
 func noAnswer(err error) bool {
 	var urlErr *url.Error
-	var netErr net.Error
-	return errors.As(err, &urlErr) || errors.As(err, &netErr)
+	var opErr *net.OpError
+	return errors.As(err, &urlErr) || errors.As(err, &opErr)
 }
 
 // Report is the machine-readable form of an error, written to stderr as

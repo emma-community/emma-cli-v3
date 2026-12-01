@@ -37,18 +37,18 @@ var Contours = []string{"dev", "staging", "prod"}
 
 // Config is the content of the config file.
 type Config struct {
-	CurrentContext string    `yaml:"current-context"`
-	Contexts       []Context `yaml:"contexts"`
+	CurrentContext string    `yaml:"current-context" json:"current-context"`
+	Contexts       []Context `yaml:"contexts" json:"contexts"`
 }
 
 // Context is one named set of credentials and the environment they belong to.
 type Context struct {
-	Name         string `yaml:"name"`
-	Contour      string `yaml:"contour,omitempty"`
-	APIURL       string `yaml:"api-url,omitempty"`
-	ClientID     string `yaml:"client-id"`
-	ClientSecret string `yaml:"client-secret"`
-	ProjectGroup string `yaml:"project-group,omitempty"`
+	Name         string `yaml:"name" json:"name"`
+	Contour      string `yaml:"contour,omitempty" json:"contour,omitempty"`
+	APIURL       string `yaml:"api-url,omitempty" json:"api-url,omitempty"`
+	ClientID     string `yaml:"client-id" json:"client-id"`
+	ClientSecret string `yaml:"client-secret" json:"client-secret"`
+	ProjectGroup string `yaml:"project-group,omitempty" json:"project-group,omitempty"`
 }
 
 // ValidContour reports whether c is one of [Contours].
@@ -142,6 +142,24 @@ func (c *Config) SetContext(ctx Context) {
 		return
 	}
 	c.Contexts = append(c.Contexts, ctx)
+}
+
+// Redacted is the context with its client secret replaced by "REDACTED", for
+// display.
+func (c Context) Redacted() Context {
+	if c.ClientSecret != "" {
+		c.ClientSecret = "REDACTED"
+	}
+	return c
+}
+
+// Redacted is a copy of the config with every client secret redacted.
+func (c *Config) Redacted() Config {
+	out := Config{CurrentContext: c.CurrentContext, Contexts: make([]Context, 0, len(c.Contexts))}
+	for _, ctx := range c.Contexts {
+		out.Contexts = append(out.Contexts, ctx.Redacted())
+	}
+	return out
 }
 
 // DeleteContext removes the context called name and reports whether it

@@ -216,3 +216,14 @@ func TestResolve_BadGroup(t *testing.T) {
 		t.Error("nil group from env accepted")
 	}
 }
+
+func TestRedacted(t *testing.T) {
+	cfg := &Config{CurrentContext: "a", Contexts: []Context{{Name: "a", ClientSecret: "s"}, {Name: "b"}}}
+	r := cfg.Redacted()
+	if r.Contexts[0].ClientSecret != "REDACTED" || r.Contexts[1].ClientSecret != "" || r.CurrentContext != "a" {
+		t.Errorf("redacted %+v", r)
+	}
+	if cfg.Contexts[0].ClientSecret != "s" {
+		t.Error("original changed")
+	}
+}

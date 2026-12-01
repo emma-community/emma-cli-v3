@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
+	"syscall"
 	"testing"
 
 	"github.com/google/uuid"
@@ -48,6 +50,7 @@ func TestOf(t *testing.T) {
 		{"api 502", apiErr(502, "/v2/products"), Unknown},
 		{"transport", &url.Error{Op: "Get", URL: "https://x", Err: errors.New("connection refused")}, Unknown},
 		{"net error", &net.OpError{Op: "dial", Err: errors.New("refused")}, Unknown},
+		{"local file error", &fs.PathError{Op: "open", Path: "/x", Err: syscall.EACCES}, Usage},
 		{"api 401", apiErr(401, "/v2/products"), Auth},
 		{"api 403", apiErr(403, "/v2/products"), Auth},
 		{"issue token 400", apiErr(400, "/external/v1/issue-token"), Auth},
