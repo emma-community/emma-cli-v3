@@ -48,17 +48,22 @@ func Read(r io.Reader) (map[string]any, error) {
 
 // Parse parses a plan file, YAML or JSON (JSON is YAML), into a document of
 // maps, lists and scalars.
-func Parse(data []byte) (map[string]any, error) {
+func Parse(data []byte) (map[string]any, error) { return ParseDocument(data, "plan file") }
+
+// ParseDocument parses any YAML or JSON document that must be a mapping,
+// such as a preset file, into maps, lists and scalars; what names the file
+// in errors.
+func ParseDocument(data []byte, what string) (map[string]any, error) {
 	var v any
 	if err := yaml.Unmarshal(data, &v); err != nil {
-		return nil, fmt.Errorf("plan file: %w", err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	if v == nil {
-		return nil, errors.New("plan file: empty")
+		return nil, fmt.Errorf("%s: empty", what)
 	}
 	doc, ok := normalize(v).(map[string]any)
 	if !ok {
-		return nil, errors.New("plan file: not a mapping of name and products")
+		return nil, fmt.Errorf("%s: not a mapping", what)
 	}
 	return doc, nil
 }
