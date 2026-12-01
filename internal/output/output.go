@@ -3,7 +3,7 @@
 //	View ──► format? ──► json  ──► Data as JSON (SDK types verbatim)
 //	                 ├─► yaml  ──► the same JSON, as YAML (same keys, same order)
 //	                 ├─► name  ──► Names, one per line
-//	                 └─► table ──► Headers + Rows, column-aligned
+//	                 └─► table ──► Title lines, then Headers + Rows, column-aligned
 //
 // Lists are rendered as [List]: {items, page, size, total}.
 package output
@@ -50,6 +50,8 @@ func (f Format) Structured() bool { return f == JSON || f == YAML }
 type View struct {
 	// Data is rendered by json and yaml.
 	Data any
+	// Title lines are rendered by table before the table, as they are.
+	Title []string
 	// Headers and Rows are rendered by table.
 	Headers []string
 	Rows    [][]string
@@ -89,6 +91,11 @@ func Render(w io.Writer, f Format, v View) error {
 		}
 		return nil
 	default:
+		for _, l := range v.Title {
+			if _, err := fmt.Fprintln(w, l); err != nil {
+				return err
+			}
+		}
 		return writeTable(w, v.Headers, v.Rows)
 	}
 }
@@ -96,6 +103,9 @@ func Render(w io.Writer, f Format, v View) error {
 func writeJSON(w io.Writer, data any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
+	// Values are printed for a terminal or a program, not embedded in HTML:
+	// "<required: …>" stays as it is.
+	enc.SetEscapeHTML(false)
 	return enc.Encode(data)
 }
 
