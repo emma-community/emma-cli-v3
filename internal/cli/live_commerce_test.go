@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	emma "github.com/emma-community/emma-go-sdk-v3"
 
 	"github.com/emma-community/emma-cli-v3/internal/cmdutil"
+	"github.com/emma-community/emma-cli-v3/internal/planfile"
 )
 
 // The commerce live suite reads the catalogue and checks a plan built from
@@ -169,6 +171,73 @@ func TestLive_TemplateThenCheck(t *testing.T) {
 	if _, errOut, code := liveRunFor(t, time.Minute, env, "apply", "-f", path, "--dry-run", "--set", "description=cli live dry run"); code != 0 {
 		t.Fatalf("apply --dry-run: exit %d: %s", code, errOut)
 	}
+}
+
+// TestLive_TemplateVMOrderable is ticket 23's done-when: on dev, the file
+// `product template virtual-machine --provider HETZNER --location hel1`
+// prints, with the open values set, is a plan `plan check` finds orderable:
+// the machine, its volume, its network chain and security group, linked as
+// the platform resolved them. Once with the machine's values set when
+// templating, once with every value set when checking. Saves nothing,
+// orders nothing. Needs EMMA_LIVE_HETZNER_ACCOUNT (a Hetzner provider
+// account of the app's project); EMMA_LIVE_HETZNER_KEY, when set, is the
+// machine's customerKey.
+func TestLive_TemplateVMOrderable(t *testing.T) {
+	account := os.Getenv("EMMA_LIVE_HETZNER_ACCOUNT")
+	if account == "" {
+		t.Skip("EMMA_LIVE_HETZNER_ACCOUNT is not set")
+	}
+	_, env := liveCommerceEnv(t)
+	name := "cli-live-vm-" + time.Now().UTC().Format("150405")
+	const vm = "products[virtual-machine].attributes."
+	values := []string{vm + "providerAccountId=" + account, vm + "providerComputeType=cx23", vm + "cpuType=SHARED",
+		vm + "cpuCount=2", vm + "ramSizeMb=4096"}
+	if key := os.Getenv("EMMA_LIVE_HETZNER_KEY"); key != "" {
+		values = append(values, vm+`customerKey="`+key+`"`)
+	}
+	cidr := "products[subnet].attributes.cidr=10.20.0.0/24"
+	check := func(label string, template, check []string) {
+		t.Helper()
+		args := []string{"product", "template", "virtual-machine", "--provider", "HETZNER", "--location", "hel1", "--name", name, "-o", "yaml"}
+		for _, s := range template {
+			args = append(args, "--set", s)
+		}
+		out, errOut, code := liveRunFor(t, time.Minute, env, args...)
+		if code != 0 {
+			t.Fatalf("%s: product template: exit %d: %s", label, code, errOut)
+		}
+		doc, err := planfile.Parse([]byte(out))
+		if err != nil {
+			t.Fatalf("%s: the template does not parse: %v", label, err)
+		}
+		var keys []string
+		for _, p := range doc["products"].([]any) {
+			keys = append(keys, fmt.Sprint(p.(map[string]any)["productKey"]))
+		}
+		t.Logf("%s: template lines: %s", label, strings.Join(keys, ", "))
+		path := filepath.Join(t.TempDir(), "vm.yaml")
+		if err := os.WriteFile(path, []byte(out), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args = []string{"plan", "check", "-f", path, "-o", "json"}
+		for _, s := range check {
+			args = append(args, "--set", s)
+		}
+		out, errOut, code = liveRunFor(t, time.Minute, env, args...)
+		if code != 0 {
+			t.Fatalf("%s: plan check: exit %d: %s", label, code, errOut)
+		}
+		var chk emma.PlanCheck
+		mustJSON(t, out, &chk)
+		t.Logf("%s: plan check: executable=%v, %d blockers", label, chk.IsExecutable, len(chk.Blockers))
+		if !chk.IsExecutable || len(chk.Blockers) != 0 {
+			t.Errorf("%s: the template's plan is not orderable: %+v", label, chk.Blockers)
+		}
+	}
+	check("values when templating", values, []string{cidr})
+	atCheck := []string{"products[*]" + strings.TrimPrefix(values[0], "products[virtual-machine]"), cidr,
+		"products[volume].attributes.providerDiskType=SSD", "products[volume].attributes.sizeGb=40"}
+	check("values when checking", nil, append(atCheck, values[1:]...))
 }
 
 // TestLive_ApplyNetwork orders a free network from the template with
