@@ -193,8 +193,8 @@ func TestRequest_PlaceholderHint(t *testing.T) {
 	tests := map[string]string{
 		"name: p\nproducts:\n  - {productKey: vm}\n  - {productKey: subnet, attributes: {cidr: '<required: string>'}}\n": "--set products[subnet].attributes.cidr=VALUE",
 		"name: p\nproducts:\n  - {productKey: s, attributes: {a: '<required: x>'}}\n  - {productKey: s}\n":               "--set products[0].attributes.a=VALUE",
-		"name: p\nproducts:\n  - {productKey: 'a.b', attributes: {a: '<required: x>'}}\n":                                  "--set products[0].attributes.a=VALUE",
-		"name: p\nproducts:\n  - {attributes: {a: '<required: x>'}}\n":                                                      "--set products[0].attributes.a=VALUE",
+		"name: p\nproducts:\n  - {productKey: 'a.b', attributes: {a: '<required: x>'}}\n":                                "--set products[0].attributes.a=VALUE",
+		"name: p\nproducts:\n  - {attributes: {a: '<required: x>'}}\n":                                                   "--set products[0].attributes.a=VALUE",
 	}
 	for in, want := range tests {
 		_, err := Request(mustParse(t, in), mint)
