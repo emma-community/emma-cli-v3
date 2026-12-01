@@ -1,4 +1,4 @@
 exit: 1
 --- stdout
 --- stderr
-Error: --set: path "products[x]": index "x" is not a number ≥ 0
+Error: --set products[x]: products has no element of productKey "x"

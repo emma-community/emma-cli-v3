@@ -102,7 +102,7 @@ func Request(doc map[string]any, mint func() uuid.UUID) (emma.PlanCheckRequest, 
 	var req emma.PlanCheckRequest
 	if p, ok := findPlaceholder(doc, ""); ok {
 		return req, fmt.Errorf("plan file: %s is still the placeholder %q: set it in the file or with --set %s=VALUE",
-			p.path, p.value, p.path)
+			p.path, p.value, byKey(doc, p.path))
 	}
 	lines, ok := doc["products"].([]any)
 	if !ok || len(lines) == 0 {
@@ -190,6 +190,30 @@ func IsPlaceholder(v any) bool {
 }
 
 type placeholder struct{ path, value string }
+
+// byKey rewrites a path products[N]… as products[KEY]… when line N's
+// productKey is the only line of that key, the form --set takes too.
+func byKey(doc map[string]any, path string) string {
+	var n int
+	var rest string
+	if _, err := fmt.Sscanf(path, "products[%d]", &n); err != nil {
+		return path
+	}
+	rest = path[strings.IndexByte(path, ']')+1:]
+	lines, _ := doc["products"].([]any)
+	if n >= len(lines) {
+		return path
+	}
+	line, _ := lines[n].(map[string]any)
+	key, _ := line["productKey"].(string)
+	if key == "" || strings.ContainsAny(key, ".[]*") {
+		return path
+	}
+	if i, err := byProductKey(lines, key, ""); err != nil || i != n {
+		return path
+	}
+	return "products[" + key + "]" + rest
+}
 
 // findPlaceholder walks v depth first, maps in key order, and returns the
 // first placeholder with its --set path.
