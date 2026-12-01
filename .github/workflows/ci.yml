@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# The SDK (github.com/emma-community/emma-go-sdk-v3) is private. The default
+# GITHUB_TOKEN reads only this repository, so the module is fetched with the
+# repository secret EMMA_SDK_READ_TOKEN: a token with read access to the SDK
+# repository's contents. See README, "CI".
+env:
+  GOPRIVATE: github.com/emma-community/*
+
+jobs:
+  test:
+    name: tidy · build · vet · test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Let git read the private SDK
+        env:
+          TOKEN: ${{ secrets.EMMA_SDK_READ_TOKEN }}
+        run: git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go mod tidy -diff
+      - run: make build vet
+      - run: make cover
+      - name: Coverage summary
+        run: go tool cover -func=coverage.out | tail -1 >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+
+  lint:
+    name: golangci-lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Let git read the private SDK
+        env:
+          TOKEN: ${{ secrets.EMMA_SDK_READ_TOKEN }}
+        run: git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.15.0
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.15.0
+          args: --build-tags live

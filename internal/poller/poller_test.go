@@ -30,7 +30,7 @@ func TestWaitFor_CheckError(t *testing.T) {
 }
 
 func TestWaitFor_Timeout(t *testing.T) {
-	err := WaitFor(context.Background(), time.Millisecond, 20*time.Millisecond, func(ctx context.Context) (bool, error) {
+	err := WaitFor(context.Background(), time.Millisecond, 20*time.Millisecond, func(context.Context) (bool, error) {
 		return false, nil
 	})
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "still waiting after 20ms") {
