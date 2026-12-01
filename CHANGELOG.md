@@ -7,6 +7,13 @@ exit codes are a contract from the first release.
 
 ## Unreleased
 
+## v0.1.0-rc.1 (internal preview)
+
+The first release candidate, for internal review only: a pre-release in the
+private repository with archives for darwin, linux and windows (amd64,
+arm64) and `checksums.txt`. Not published anywhere else; the binaries are not
+signed or notarized. Dated by its tag.
+
 Scaffold on `emma-go-sdk-v3` v0.1.0.
 
 - `emma auth login` / `logout` with service-app credentials, checked against

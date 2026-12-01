@@ -1,6 +1,6 @@
 # emma CLI v3
 
-> **Experimental.** Commands, flags and output may change in any `v3.0.0-x`
+> **Experimental.** Commands, flags and output may change in any `v0.x`
 > pre-release until the CLI v3 rehearsal passes. The exit codes below are a
 > contract and do not change meaning.
 
@@ -12,6 +12,54 @@ and stays separate; the two do not share a config file.
 
 It covers login, contexts, `whoami`, the product catalogue, deployment plans,
 `apply`, orders, product instances with their day-2 operations, and presets.
+
+## Install (internal preview)
+
+The CLI is in internal review. The repository is private and nothing is
+published outside it yet: Homebrew and other package managers come after the
+public release. Release candidates such as `v0.1.0-rc.1` are GitHub
+pre-releases holding one archive per platform and `checksums.txt`; anyone with
+read access to this repository can download them with the
+[GitHub CLI](https://cli.github.com/):
+
+```sh
+VERSION=v0.1.0-rc.1
+PATTERN='emma_*_darwin_arm64.tar.gz'   # see the table below
+gh release download "$VERSION" --repo emma-community/emma-cli-v3 \
+  --pattern "$PATTERN" --pattern checksums.txt
+shasum -a 256 -c --ignore-missing checksums.txt   # Linux: sha256sum -c --ignore-missing
+tar xzf emma_*.tar.gz emma
+sudo install -m 0755 emma /usr/local/bin/emma     # or any directory on PATH
+emma version
+```
+
+| Platform | `--pattern` |
+| --- | --- |
+| macOS, Apple silicon | `emma_*_darwin_arm64.tar.gz` |
+| macOS, Intel | `emma_*_darwin_amd64.tar.gz` |
+| Linux, x86-64 | `emma_*_linux_amd64.tar.gz` |
+| Linux, ARM64 | `emma_*_linux_arm64.tar.gz` |
+| Windows, x86-64 | `emma_*_windows_amd64.zip` |
+| Windows, ARM64 | `emma_*_windows_arm64.zip` |
+
+On Windows, unzip the archive and put `emma.exe` in a directory on `PATH`;
+check the archive with
+`Get-FileHash -Algorithm SHA256 emma_*.zip` against `checksums.txt`.
+
+The binaries are **not signed or notarized**. If macOS refuses to run `emma`
+because it cannot verify the developer, remove the quarantine flag the
+download added:
+
+```sh
+xattr -d com.apple.quarantine /usr/local/bin/emma
+```
+
+Then log in and check the identity (see [Log in](#log-in)):
+
+```sh
+emma auth login --contour dev --client-id my-app
+emma whoami
+```
 
 ## Install from source
 
@@ -382,6 +430,22 @@ make tidy-check
 `make live` reads the same env file as the SDK's live suite (`EMMA_API_BASE`,
 `EMMA_CLIENT_ID`, `EMMA_CLIENT_SECRET`, `EMMA_COMPANY_GLOBAL_ID`,
 `EMMA_PROJECT_GLOBAL_ID`) and skips without it.
+
+### Releases
+
+`.goreleaser.yaml` builds `emma` for darwin, linux and windows on amd64 and
+arm64 and packs each with `LICENSE`, `README.md` and `CHANGELOG.md`.
+
+```sh
+make release-check   # goreleaser check
+make snapshot        # every target into dist/, nothing published
+```
+
+Pushing a tag `v*` runs `.github/workflows/release.yml`: vet and tests, then
+GoReleaser attaches the archives and `checksums.txt` to a GitHub release in
+this repository. A tag with a pre-release suffix (`v0.1.0-rc.1`) becomes a
+pre-release and is never marked latest. No Homebrew tap, container image or
+other package is published.
 
 ### CI
 
