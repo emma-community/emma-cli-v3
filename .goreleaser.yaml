@@ -1,0 +1,74 @@
+# GoReleaser config for the emma CLI v3.
+#
+# Internal preview only: a tag v* builds archives and checksums and attaches
+# them to a GitHub release in this (private) repository. Nothing is published
+# anywhere else: no Homebrew tap, no Docker images, no Scoop/winget/nfpm
+# packages. Those come after the public release.
+#
+#   make release-check   # goreleaser check
+#   make snapshot        # local build of every target into dist/, no release
+version: 2
+
+project_name: emma
+
+before:
+  hooks:
+    - go mod tidy -diff
+
+builds:
+  - id: emma
+    binary: emma
+    main: .
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    # Same variable as `make emma`. The "v" keeps the version in the form
+    # `git describe` and `go install …@vX` report, e.g. v0.1.0-rc.1. The
+    # commit comes from the VCS info Go records in the binary.
+    ldflags:
+      - -s -w -X github.com/emma-community/emma-cli-v3/internal/buildinfo.version=v{{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: emma
+    ids: [emma]
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "emma_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot-{{ .ShortCommit }}"
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge "
+
+release:
+  github:
+    owner: emma-community
+    name: emma-cli-v3
+  # v0.1.0-rc.1 and the like are marked as pre-releases.
+  prerelease: auto
+  draft: false
+  make_latest: false
+  mode: replace
+  header: |
+    **Internal preview.** The repository is private; do not share these
+    binaries outside emma. The binaries are not signed or notarized. See
+    README.md, "Install (internal preview)", and CHANGELOG.md.

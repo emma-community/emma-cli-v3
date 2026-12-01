@@ -8,7 +8,7 @@ LDFLAGS = -X github.com/emma-community/emma-cli-v3/internal/buildinfo.version=$(
 # gateway are left out of the coverage gate.
 COVER_PKGS = $(shell $(GO) list ./internal/... | grep -v '/testutil')
 
-.PHONY: all build emma vet test live cover lint tidy-check
+.PHONY: all build emma vet test live cover lint tidy-check snapshot release-check
 
 all: build vet lint test
 
@@ -40,3 +40,11 @@ lint:
 
 tidy-check:
 	$(GO) mod tidy -diff
+
+# Release config (.goreleaser.yaml). Needs goreleaser v2 on PATH.
+release-check:
+	goreleaser check
+
+# Every release target into dist/, archives and checksums, nothing published.
+snapshot:
+	goreleaser release --snapshot --clean
