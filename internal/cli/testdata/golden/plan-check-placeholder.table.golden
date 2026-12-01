@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: plan file: products[0].attributes.providerAccountId is still the placeholder "<required: string>": set it in the file or with --set products[0].attributes.providerAccountId=VALUE

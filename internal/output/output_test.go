@@ -122,6 +122,15 @@ func TestRender_Table(t *testing.T) {
 	if got := render(t, Table, View{Rows: [][]string{{"k", "v"}}}); got != "k   v\n" {
 		t.Errorf("headerless: %q", got)
 	}
+	if got := render(t, Table, View{Title: []string{"Product: x", ""}, Headers: []string{"A"}, Rows: [][]string{{"1"}}}); got != "Product: x\n\nA\n1\n" {
+		t.Errorf("title: %q", got)
+	}
+	if got := render(t, JSON, View{Data: "<required: x> & y"}); got != "\"<required: x> & y\"\n" {
+		t.Errorf("html escaped: %q", got)
+	}
+	if got := render(t, JSON, View{Title: []string{"not in json"}, Data: 1}); got != "1\n" {
+		t.Errorf("title in json: %q", got)
+	}
 }
 
 type failWriter struct{}
@@ -139,6 +148,9 @@ func TestRender_WriteErrors(t *testing.T) {
 	}
 	if err := Render(failWriter{}, Table, View{Rows: [][]string{{"x"}}}); err == nil {
 		t.Error("headerless table: write error swallowed")
+	}
+	if err := Render(failWriter{}, Table, View{Title: []string{"t"}}); err == nil {
+		t.Error("title: write error swallowed")
 	}
 }
 

@@ -53,6 +53,20 @@ func Usagef(format string, args ...any) error {
 	return &UsageError{Msg: fmt.Sprintf(format, args...)}
 }
 
+// RefusedError is the CLI refusing to go on because of what the API
+// answered, without the API itself refusing a request: for example a plan
+// that was saved but cannot be ordered. It exits [APIRefusal] like a 4xx;
+// Code names the reason (for example "PLAN_NOT_EXECUTABLE") and Details
+// says why.
+type RefusedError struct {
+	Code    string
+	Msg     string
+	Details any
+}
+
+// Error returns the message.
+func (e *RefusedError) Error() string { return e.Msg }
+
 // AuthError is a local authentication failure, such as no credentials at all.
 type AuthError struct{ Err error }
 
@@ -80,6 +94,10 @@ func Of(err error) int {
 		return Timeout
 	case isAuth(err):
 		return Auth
+	}
+	var refused *RefusedError
+	if errors.As(err, &refused) {
+		return APIRefusal
 	}
 	var apiErr *emma.APIError
 	if errors.As(err, &apiErr) {
@@ -154,7 +172,10 @@ func Describe(err error) Report {
 	var placement *emma.PlacementError
 	var failed *emma.OrderFailedError
 	var apiErr *emma.APIError
+	var refused *RefusedError
 	switch {
+	case errors.As(err, &refused):
+		r.Code, r.Details = refused.Code, refused.Details
 	case errors.As(err, &placement):
 		d := map[string]any{"idempotencyKey": placement.IdempotencyKey.String()}
 		if placement.Outcome != nil {

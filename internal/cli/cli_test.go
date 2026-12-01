@@ -26,6 +26,8 @@ type harness struct {
 	tty      bool
 	password string
 	http     *http.Client
+	// configure, when set, adjusts the App before it runs.
+	configure func(*App)
 }
 
 type result struct {
@@ -51,6 +53,9 @@ func (h *harness) run(args ...string) result {
 		env[k] = v
 	}
 	app := &App{IO: streams, Getenv: func(k string) string { return env[k] }, HTTPClient: h.http}
+	if h.configure != nil {
+		h.configure(app)
+	}
 	code := app.Run(context.Background(), args)
 	return result{out: out.String(), err: errBuf.String(), code: code}
 }

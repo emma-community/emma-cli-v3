@@ -1,0 +1,28 @@
+exit: 0
+--- stdout
+connection
+connectivity-center
+kubernetes-control-plane
+data-volume
+sg-rule-egress
+sg-rule-emma-management
+sg-rule-ingress
+kubernetes-cluster
+kubernetes-node-group
+kubernetes-worker
+sg-rule-multicloud-cidr
+network
+sg-rule-outbound-all
+sg-rule-rdp
+sg-rule-ssh
+security-group
+subnet
+vm-snapshot
+vpc-peering
+virtual-machine
+subnetwork
+volume
+web-domain
+sg-rule-wide-open-in
+workflow
+--- stderr

@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: product "network" has no price-defining attributes: name the attributes to combine with --attribute

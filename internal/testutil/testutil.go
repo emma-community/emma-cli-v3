@@ -1,10 +1,14 @@
-// Package testutil fakes the parts of the emma customer gateway that the CLI
-// scaffold talks to, and builds the service-app tokens it issues.
+// Package testutil fakes the emma customer gateway the CLI talks to: token
+// issue, the project lookup, and the /v2 commerce routes (products,
+// placement, plans, orders) answered with fixtures recorded on dev and
+// scrubbed (testdata/, from the SDK's testdata/dev).
 package testutil
 
 import (
+	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -29,8 +33,18 @@ func JWT(claims map[string]any) string {
 	return enc.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`)) + "." + enc.EncodeToString(payload) + ".sig"
 }
 
+// The fake scope: the ids the fixtures were scrubbed to.
+var (
+	CompanyID      = uuid.MustParse("11111111-1111-4111-8111-111111111111")
+	ProjectGroupID = uuid.MustParse("22222222-2222-4222-8222-222222222222")
+	ProjectID      = uuid.MustParse("33333333-3333-4333-8333-333333333333")
+)
+
 // Gateway is a fake customer gateway at URL()+"/v1/…": it issues tokens for
 // [ClientID]/[ClientSecret] and lists the app's project in GET /v1/projects.
+// [Gateway.On] answers any other route; [Gateway.Commerce] installs the
+// happy path of the /v2 routes the CLI's product, plan and apply commands
+// call.
 type Gateway struct {
 	Server *httptest.Server
 
@@ -44,14 +58,22 @@ type Gateway struct {
 	projectsStatus int
 	userAgents     []string
 	projectCalls   int
+	routes         map[string]http.HandlerFunc
+	requests       []Request
+}
+
+// Request is one request the gateway saw on a route installed with On.
+type Request struct {
+	Method, Path, Query string
+	Body                string
 }
 
 // NewGateway starts a fake gateway, closed when t ends.
 func NewGateway(t testing.TB) *Gateway {
 	t.Helper()
 	g := &Gateway{
-		CompanyID: uuid.New(), ProjectGroupID: uuid.New(), ProjectID: uuid.New(),
-		PermissionLevel: "MANAGE",
+		CompanyID: CompanyID, ProjectGroupID: ProjectGroupID, ProjectID: ProjectID,
+		PermissionLevel: "MANAGE", routes: map[string]http.HandlerFunc{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /external/v1/issue-token", g.issue)
@@ -96,9 +118,138 @@ func (g *Gateway) record(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		g.userAgents = append(g.userAgents, r.UserAgent())
+		h := g.routes[r.Method+" "+r.URL.Path]
 		g.mu.Unlock()
-		next.ServeHTTP(w, r)
+		if h == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		g.mu.Lock()
+		g.requests = append(g.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: string(body)})
+		g.mu.Unlock()
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			writeJSON(w, http.StatusUnauthorized, envelope("UNAUTHORIZED", "no token"))
+			return
+		}
+		h(w, r)
 	})
+}
+
+// Scope is the path prefix of the fake project's scoped routes.
+func (g *Gateway) Scope() string {
+	return "/external/v2/companies/" + g.CompanyID.String() + "/project-groups/" + g.ProjectGroupID.String() +
+		"/projects/" + g.ProjectID.String()
+}
+
+// On answers method and path (exact, no query) with h, replacing an earlier
+// handler. A path starting with "{scope}" is under [Gateway.Scope]; one
+// starting with "/v2" under /external.
+func (g *Gateway) On(method, path string, h http.HandlerFunc) {
+	switch {
+	case strings.HasPrefix(path, "{scope}"):
+		path = g.Scope() + strings.TrimPrefix(path, "{scope}")
+	case strings.HasPrefix(path, "/v2/"):
+		path = "/external" + path
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.routes[method+" "+path] = h
+}
+
+// Requests returns the requests seen on method and path (as On takes it).
+func (g *Gateway) Requests(method, path string) []Request {
+	if strings.HasPrefix(path, "{scope}") {
+		path = g.Scope() + strings.TrimPrefix(path, "{scope}")
+	} else if strings.HasPrefix(path, "/v2/") {
+		path = "/external" + path
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []Request
+	for _, r := range g.requests {
+		if r.Method == method && r.Path == path {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// Fixture ids: the plan and order the commerce fixtures describe.
+const (
+	PlanID        = "00000000-0000-4000-8000-000000000029"
+	BlockedPlanID = "00000000-0000-4000-8000-0000000000b1"
+	OrderID       = "00000000-0000-4000-8000-000000000109"
+)
+
+// Commerce installs the happy path of the /v2 routes: the catalogue (the
+// network and a virtual-machine product), placement, a plan check, a plan
+// saved as PlanID, its order OrderID accepted, and that order completed.
+func (g *Gateway) Commerce() {
+	g.On("GET", "/v2/products", Reply(200, "products.json"))
+	g.On("GET", "/v2/products/network", Reply(200, "product-network.json"))
+	g.On("GET", "/v2/products/virtual-machine", Reply(200, "product-vm.json"))
+	g.On("GET", "/v2/orderable-locations", Reply(200, "orderable-locations.json"))
+	g.On("GET", "/v2/orderable-templates", Reply(200, "orderable-templates.json"))
+	g.On("POST", "{scope}/attribute-combinations", Reply(200, "combinations-vm.json"))
+	g.On("POST", "{scope}/deployment-plan-checks", Reply(200, "plan-check.json"))
+	g.On("POST", "{scope}/deployment-plans", Reply(201, "plan-created.json"))
+	g.On("GET", "{scope}/deployment-plans", Reply(200, "plans.json"))
+	g.On("GET", "{scope}/deployment-plans/"+PlanID, Reply(200, "plan-created.json"))
+	g.On("DELETE", "{scope}/deployment-plans/"+PlanID, Reply(204, ""))
+	g.On("DELETE", "{scope}/deployment-plans/"+BlockedPlanID, Reply(204, ""))
+	g.On("POST", "{scope}/orders", Reply(201, "order-accepted.json"))
+	g.On("GET", "{scope}/orders/"+OrderID, Reply(200, "order-status-completed.json"))
+}
+
+//go:embed testdata/*.json
+var fixtures embed.FS
+
+// Fixture returns testdata/name; it panics on an unknown name.
+func Fixture(name string) []byte {
+	b, err := fixtures.ReadFile("testdata/" + name)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// Reply answers status with body: a fixture name ending in .json, raw JSON,
+// or nothing when body is "".
+func Reply(status int, body string) http.HandlerFunc {
+	raw := []byte(body)
+	if strings.HasSuffix(body, ".json") {
+		raw = Fixture(body)
+	}
+	return func(w http.ResponseWriter, _ *http.Request) {
+		if len(raw) > 0 {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(raw)
+	}
+}
+
+// Sequence answers the n-th call with hs[n], and every call after the last
+// with the last.
+func Sequence(hs ...http.HandlerFunc) http.HandlerFunc {
+	var mu sync.Mutex
+	n := 0
+	return func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		h := hs[min(n, len(hs)-1)]
+		n++
+		mu.Unlock()
+		h(w, r)
+	}
+}
+
+// PlanChanged is the broker's 409 refusing an order whose plan changed,
+// carrying the plan as it is now (a fixture name).
+func PlanChanged(planFixture string) http.HandlerFunc {
+	body := `{"code":"CONFLICT","message":"The plan changed since it was confirmed","details":{"reason":"ERR_PLAN_CHANGED_RECONFIRM","plan":` +
+		string(Fixture(planFixture)) + `}}`
+	return Reply(409, body)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

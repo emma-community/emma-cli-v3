@@ -1,0 +1,19 @@
+exit: 2
+--- stdout
+--- stderr
+The plan was saved but cannot be ordered:
+Plan:              00000000-0000-4000-8000-0000000000b1
+Name:              sdk-b4-live
+Version:           1
+Orderable:         no (2 blockers)
+Price:             EUR 0.00/month (ESTIMATED)
+Limits:            1 breached
+Money limits:      DISABLED
+Product:           network CREATE
+Prerequisite:      subnet CREATE (prerequisite)
+Limit breach:      vcpu: demand 4, remaining 0
+Blocker:           PREREQUISITE_UNSATISFIABLE subnet: no network to attach the subnet to
+Blocker:           LIMIT_EXCEEDED: the project's vCPU quota is exhausted
+Open attributes:   dataCenterName, description, tags, connectorName
+Deleted plan 00000000-0000-4000-8000-0000000000b1, which apply had saved.
+Error: plan 00000000-0000-4000-8000-0000000000b1 cannot be ordered: 2 blockers (see `emma plan get 00000000-0000-4000-8000-0000000000b1`)

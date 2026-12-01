@@ -1,0 +1,22 @@
+exit: 2
+--- stdout
+--- stderr
+{
+  "error": "plan 00000000-0000-4000-8000-0000000000b1 cannot be ordered: 2 blockers (see `emma plan get 00000000-0000-4000-8000-0000000000b1`)",
+  "status": null,
+  "code": "PLAN_NOT_EXECUTABLE",
+  "details": {
+    "blockers": [
+      {
+        "blockerKind": "PREREQUISITE_UNSATISFIABLE",
+        "message": "no network to attach the subnet to",
+        "productKey": "subnet"
+      },
+      {
+        "blockerKind": "LIMIT_EXCEEDED",
+        "message": "the project's vCPU quota is exhausted"
+      }
+    ],
+    "planId": "00000000-0000-4000-8000-0000000000b1"
+  }
+}

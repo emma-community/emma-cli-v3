@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: --set: path "products[x]": index "x" is not a number ≥ 0

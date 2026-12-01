@@ -1,0 +1,9 @@
+exit: 1
+--- stdout
+--- stderr
+{
+  "error": "Order plan \"sdk-b4-live\" for EUR 0.00/month (ESTIMATED)? needs an answer, but stdin is not a terminal: pass --yes",
+  "status": null,
+  "code": "USAGE",
+  "details": null
+}

@@ -27,7 +27,7 @@ Rules for scripts and AI agents that run the `emma` CLI.
 Without a terminal on stdin the CLI never asks. Whatever would ask exits 1
 and names the flag:
 
-- confirmations → `--yes`
+- confirmations (`apply`, `plan order`, `plan delete`, `auth logout`) → `--yes`
 - the client secret → `--client-secret-stdin` (pipe it) or `--client-secret`
 
 ## Credentials
@@ -55,6 +55,50 @@ printf '%s\n' "$EMMA_CLIENT_SECRET" | emma auth login --contour dev \
 
 # Remove a context without a terminal
 emma auth logout --context dev --yes -o json
+```
+
+### Create something: template → --set → check → apply
+
+```sh
+# 1. A starter plan file; placement from --provider/--location.
+emma product template virtual-machine --provider AWS --location eu-west-3 \
+  --name agent-vm -o yaml > vm.yaml
+
+# 2. What may each attribute be? (JSON Schema; enum, minimum, maximum, required)
+emma product schema virtual-machine -o json
+emma product shapes virtual-machine -o json          # valid cpuCount × ramSizeMb pairs
+
+# 3. Fill the "<required: …>" placeholders with --set (or edit the file),
+#    and check: saves nothing, exits 0 when the check ran.
+emma plan check -f vm.yaml -o json \
+  --set 'products[0].attributes.providerAccountId=…' \
+  --set 'products[0].attributes.cpuCount=2' --set 'products[0].attributes.ramSizeMb=4096'
+#    Go on only if .isExecutable is true; else read .blockers and .openAttributes.
+
+# 4. Save, order and wait, with the same --set flags.
+emma apply -f vm.yaml --set … --yes --wait --timeout 30m -o json
+#    stdout: {"plan": …, "order": {"orderId": …}, "progress": {"status": "completed"}}
+```
+
+- `apply` exit 2 with `code` `PLAN_NOT_EXECUTABLE`: the plan had blockers
+  (`details.blockers`); apply deleted the plan it saved. Fix the file.
+- `apply`/`plan order` exit 2 with `code` `CONFLICT` and
+  `details.reason` `ERR_PLAN_CHANGED_RECONFIRM`: the plan changed after it was
+  shown (`details.plan` is the new one, with its price). `--yes` never orders
+  a changed plan: show the new price to the user, then
+  `emma plan order ID --projection-token TOKEN --yes`, where TOKEN is
+  `details.plan.projectionToken`.
+- Exit 4 after `--wait`: the order is still running; stdout has its
+  `orderId`. Do not apply again.
+- Exit 5: the order may have been placed; `details.idempotencyKey` names the
+  attempt. Check the project's orders before ordering again.
+
+### Two steps, to show the price first
+
+```sh
+plan=$(emma plan create -f vm.yaml -o json)          # price under .projection.costDelta
+id=$(jq -r .planId <<<"$plan"); token=$(jq -r .projectionToken <<<"$plan")
+emma plan order "$id" --projection-token "$token" --yes --wait -o json
 ```
 
 ## Working on this repository

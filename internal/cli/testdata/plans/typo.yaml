@@ -1,0 +1,5 @@
+name: cli-net
+products:
+  - productKey: network
+    attribs:
+      name: cli-net

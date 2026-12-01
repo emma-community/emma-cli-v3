@@ -28,6 +28,18 @@ type IOStreams struct {
 	InTTY func() bool
 	// ReadPassword reads a line from the terminal without echoing it.
 	ReadPassword func() (string, error)
+
+	// in buffers In once, so that successive prompts (a confirmation, then
+	// a re-confirmation) each read their own line.
+	in *bufio.Reader
+}
+
+// reader returns the one buffered reader over In.
+func (s *IOStreams) reader() *bufio.Reader {
+	if s.in == nil {
+		s.in = bufio.NewReader(s.In)
+	}
+	return s.in
 }
 
 // System returns the process's streams, with the real terminal checks.
@@ -66,7 +78,7 @@ func (s *IOStreams) Confirm(yes bool, question string) error {
 	if _, err := fmt.Fprintf(s.Err, "%s [y/N] ", question); err != nil {
 		return err
 	}
-	line, err := bufio.NewReader(s.In).ReadString('\n')
+	line, err := s.reader().ReadString('\n')
 	if err != nil && line == "" {
 		return exitcode.Usagef("aborted: no answer")
 	}
@@ -96,7 +108,7 @@ func (s *IOStreams) Secret(prompt, hint string) (string, error) {
 
 // ReadLine reads the first line of In, trimmed, for --client-secret-stdin.
 func (s *IOStreams) ReadLine() (string, error) {
-	line, err := bufio.NewReader(s.In).ReadString('\n')
+	line, err := s.reader().ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", fmt.Errorf("reading stdin: %w", err)
 	}

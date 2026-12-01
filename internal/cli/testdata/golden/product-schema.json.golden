@@ -1,0 +1,92 @@
+exit: 0
+--- stdout
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Virtual Machine (virtual-machine) attributes",
+  "description": "Provider-agnostic virtual machine product (test fixture, a subset of the attributes).",
+  "type": "object",
+  "properties": {
+    "connectorName": {
+      "type": "string",
+      "title": "Connector Name",
+      "x-emma-price-defining": true
+    },
+    "cpuCount": {
+      "type": "integer",
+      "title": "vCPU",
+      "minimum": 1,
+      "maximum": 64,
+      "x-emma-price-defining": true
+    },
+    "cpuType": {
+      "type": "string",
+      "title": "CPU Type",
+      "default": "STANDARD",
+      "enum": [
+        "SHARED",
+        "STANDARD",
+        "HPC"
+      ],
+      "x-emma-price-defining": true
+    },
+    "dataCenterName": {
+      "type": "string",
+      "title": "Data Center Name",
+      "x-emma-price-defining": true
+    },
+    "driverProfile": {
+      "type": "string",
+      "title": "Driver profile",
+      "default": "NONE"
+    },
+    "locationId": {
+      "type": "string",
+      "title": "Location"
+    },
+    "name": {
+      "type": "string",
+      "title": "Name",
+      "maxLength": 255
+    },
+    "providerAccountId": {
+      "type": "string",
+      "title": "Provider Account",
+      "x-emma-price-defining": true
+    },
+    "ramSizeMb": {
+      "type": "integer",
+      "title": "RAM (MB)",
+      "x-emma-price-defining": true
+    },
+    "spot": {
+      "type": "boolean",
+      "title": "Spot",
+      "default": false,
+      "enum": [
+        false,
+        true
+      ],
+      "x-emma-price-defining": true
+    },
+    "tags": {
+      "type": "array",
+      "title": "Tags"
+    },
+    "templateId": {
+      "type": "integer",
+      "title": "OS template",
+      "x-emma-price-defining": true
+    }
+  },
+  "required": [
+    "connectorName",
+    "providerAccountId",
+    "dataCenterName",
+    "name",
+    "cpuType",
+    "cpuCount",
+    "ramSizeMb"
+  ],
+  "additionalProperties": false
+}
+--- stderr

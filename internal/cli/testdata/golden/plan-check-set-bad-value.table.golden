@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: --set name: value "[x" is not a YAML value (quote it to make it a string): yaml: line 1: did not find expected ',' or ']'

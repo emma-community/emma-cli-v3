@@ -1,0 +1,29 @@
+exit: 0
+--- stdout
+# Plan file: one CREATE line of product "virtual-machine" (Virtual Machine).
+
+# Check it:  emma plan check -f FILE      (saves nothing)
+# Order it:  emma apply -f FILE           (saves the plan, shows the price, asks, orders)
+# Change a value without editing:  --set products[0].attributes.KEY=VALUE
+# A "<required: …>" value must be replaced before the plan is sent.
+# Placement: pass --provider and --location to fill connectorName, dataCenterName and locationId.
+
+# Optional attributes (add under attributes):
+#   locationId     string
+#   templateId     integer
+#   driverProfile  string, default NONE
+#   spot           boolean, one of false|true, default false
+#   tags           list
+name: virtual-machine-a1b2c3
+products:
+  - productKey: virtual-machine
+    operationType: CREATE
+    attributes:
+      connectorName: '<required: string>' # string, required
+      providerAccountId: '<required: string>' # string, required
+      dataCenterName: '<required: string>' # string, required
+      name: virtual-machine-a1b2c3 # string, required, max 255 chars
+      cpuType: STANDARD # string, required, one of SHARED|STANDARD|HPC, default STANDARD
+      cpuCount: '<required: integer>' # integer, required, 1..64
+      ramSizeMb: '<required: integer>' # integer, required
+--- stderr

@@ -1,0 +1,23 @@
+exit: 1
+--- stdout
+--- stderr
+Plan:              00000000-0000-4000-8000-000000000029
+Name:              sdk-b4-live
+Version:           1
+Orderable:         yes
+Price:             EUR 0.00/month (ESTIMATED)
+Limits:            within limits
+Money limits:      DISABLED
+Product:           network CREATE
+Open attributes:   dataCenterName, description, tags, connectorName
+Order plan "sdk-b4-live" for EUR 0.00/month (ESTIMATED)? [y/N] The plan changed since it was confirmed. It is now:
+Plan:              00000000-0000-4000-8000-000000000029
+Name:              sdk-b4-live
+Version:           2
+Orderable:         yes
+Price:             EUR 12.50/month (ESTIMATED)
+Limits:            within limits
+Money limits:      DISABLED
+Product:           network CREATE
+Open attributes:   dataCenterName, description, tags, connectorName
+Order the changed plan for EUR 12.50/month (ESTIMATED)? [y/N] Error: aborted

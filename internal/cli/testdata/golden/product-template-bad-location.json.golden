@@ -1,0 +1,9 @@
+exit: 1
+--- stdout
+--- stderr
+{
+  "error": "--location \"mars-1\" is not an orderable location of AWS; its locations: af-south-1, ap-east-1",
+  "status": null,
+  "code": "USAGE",
+  "details": null
+}

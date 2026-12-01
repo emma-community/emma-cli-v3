@@ -1,0 +1,23 @@
+exit: 2
+--- stdout
+--- stderr
+Plan:              00000000-0000-4000-8000-000000000029
+Name:              sdk-b4-live
+Version:           1
+Orderable:         yes
+Price:             EUR 0.00/month (ESTIMATED)
+Limits:            within limits
+Money limits:      DISABLED
+Product:           network CREATE
+Open attributes:   dataCenterName, description, tags, connectorName
+The plan changed since it was confirmed. It is now:
+Plan:              00000000-0000-4000-8000-000000000029
+Name:              sdk-b4-live
+Version:           2
+Orderable:         yes
+Price:             EUR 12.50/month (ESTIMATED)
+Limits:            within limits
+Money limits:      DISABLED
+Product:           network CREATE
+Open attributes:   dataCenterName, description, tags, connectorName
+Error: plan 00000000-0000-4000-8000-000000000029 changed since it was confirmed, and --yes never orders a changed plan: review it (emma plan get 00000000-0000-4000-8000-000000000029) and order it again: emma: the plan changed since it was confirmed: emma: POST /external/v2/companies/11111111-1111-4111-8111-111111111111/project-groups/22222222-2222-4222-8222-222222222222/projects/33333333-3333-4333-8333-333333333333/orders: HTTP 409 CONFLICT: The plan changed since it was confirmed

@@ -31,6 +31,13 @@ type App struct {
 	// HTTPClient, when set, is the SDK's HTTP client (tests).
 	HTTPClient *http.Client
 
+	// mintID and randSuffix, when set, replace the random line ids and
+	// name suffixes (tests).
+	mintID     func() uuid.UUID
+	randSuffix func() string
+	// waitOptions tunes how an order is polled (tests poll faster).
+	waitOptions emma.WaitOptions
+
 	configFlag  string
 	contextFlag string
 	outputFlag  string
@@ -105,7 +112,8 @@ Every command takes -o json for programs; exit codes are a contract
 	_ = root.RegisterFlagCompletionFunc("output", completion.Formats)
 	_ = root.RegisterFlagCompletionFunc("context", completion.ContextNames(a.loadConfig, -1))
 
-	root.AddCommand(a.authCmd(), a.configCmd(), a.whoamiCmd(), a.versionCmd(), a.completionCmd())
+	root.AddCommand(a.authCmd(), a.configCmd(), a.whoamiCmd(), a.versionCmd(), a.completionCmd(),
+		a.productCmd(), a.planCmd(), a.applyCmd())
 	return root
 }
 

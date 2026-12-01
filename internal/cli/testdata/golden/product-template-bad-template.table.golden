@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: --template 999 is not orderable at AWS/af-south-1; templates there: 49, 36, 40, 8, 34, 48, 50, 5, 1, 45
