@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+ID                                     PRODUCT           NAME          STATUS   STATE        PROVIDER   CREATED
+00000000-0000-4000-8000-00000000010a   network           sdk-b5-live   ACTIVE   -            -          2026-11-30T18:04:02Z
+00000000-0000-4000-8000-000000000201   virtual-machine   cli-vm        ACTIVE   POWERED_ON   hetzner    2026-11-30T18:04:02Z
+--- stderr

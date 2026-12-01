@@ -1,0 +1,35 @@
+exit: 0
+--- stdout
+{
+  "action": "DELETE",
+  "order": {
+    "orderId": "00000000-0000-4000-8000-00000000012a",
+    "productInstances": [
+      {
+        "action": "DELETE",
+        "productInstanceId": "00000000-0000-4000-8000-00000000010a"
+      }
+    ],
+    "status": "ACCEPTED"
+  },
+  "progress": {
+    "createdAt": "2026-11-30T18:04:02.094756Z",
+    "createdBy": {
+      "userUid": "00000000-0000-4000-8000-00000000010b"
+    },
+    "finishedAt": "2026-11-30T18:04:05.234429Z",
+    "orderId": "00000000-0000-4000-8000-00000000012a",
+    "orderType": "delete",
+    "resources": [
+      {
+        "count": 1,
+        "productKey": "network"
+      }
+    ],
+    "source": "API",
+    "stage": "DONE",
+    "status": "completed",
+    "updatedAt": "2026-11-30T18:04:05.234429Z"
+  }
+}
+--- stderr

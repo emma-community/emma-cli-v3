@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: order id "o-1" is not a UUID

@@ -1,0 +1,8 @@
+exit: 0
+--- stdout
+Instance:   00000000-0000-4000-8000-00000000010a DELETE
+Order:      00000000-0000-4000-8000-00000000012a (delete)
+Status:     completed
+Stage:      DONE
+--- stderr
+Waiting for order 00000000-0000-4000-8000-00000000012a (at most 30m0s)…

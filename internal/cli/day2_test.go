@@ -1,0 +1,223 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	emma "github.com/emma-community/emma-go-sdk-v3"
+	"github.com/emma-community/emma-go-sdk-v3/gen/broker"
+	"github.com/emma-community/emma-go-sdk-v3/gen/ofs"
+	"github.com/emma-community/emma-go-sdk-v3/gen/preset"
+
+	"github.com/emma-community/emma-cli-v3/internal/exitcode"
+	"github.com/emma-community/emma-cli-v3/internal/testutil"
+)
+
+// TestListFilters checks the query strings the list filters send.
+func TestListFilters(t *testing.T) {
+	for _, tc := range []struct {
+		route string
+		args  []string
+		want  []string
+	}{
+		{"{scope}/orders", []string{"order", "list", "--stage", "attention", "--source", "PLAN,api", "--plan", testutil.PlanID, "--query", "net",
+			"--page", "2", "--size", "7"},
+			[]string{"stage=ATTENTION", "source=PLAN", "source=API", "deploymentPlanId=" + testutil.PlanID, "q=net", "page=2", "size=7"}},
+		{"{scope}/product-instances", []string{"instance", "list", "--product", "virtual-machine", "--status", "active", "--tag", "env:prod"},
+			[]string{"productKey=virtual-machine", "status=ACTIVE", "__filter.tag=env%3Aprod"}},
+		{"/v2/presets", []string{"preset", "list", "--type", "order_template", "--status", "DRAFT", "--key", "k1"},
+			[]string{"presetType=ORDER_TEMPLATE", "lifecycleStatus=DRAFT", "presetKey=k1"}},
+	} {
+		h, gw := commerce(t)
+		if r := h.run(tc.args...); r.code != 0 {
+			t.Fatalf("%v: %d %s", tc.args, r.code, r.err)
+		}
+		q := gw.Requests("GET", tc.route)[0].Query
+		for _, w := range tc.want {
+			if !strings.Contains(q, w) {
+				t.Errorf("%v: query %s lacks %s", tc.args, q, w)
+			}
+		}
+	}
+}
+
+// TestInstanceAction_Body checks the inline order a day-2 operation places:
+// one line naming the instance, its product key and the operation.
+func TestInstanceAction_Body(t *testing.T) {
+	for verb, op := range map[string]string{"pause": "PAUSE", "resume": "RESUME", "reboot": "REBOOT", "delete": "DELETE"} {
+		h, gw := commerce(t)
+		if r := h.run("instance", verb, testutil.VMID, "--yes"); r.code != 0 {
+			t.Fatalf("%s: %d %s", verb, r.code, r.err)
+		}
+		reqs := gw.Requests("POST", "{scope}/orders")
+		if len(reqs) != 1 {
+			t.Fatalf("%s: %d orders", verb, len(reqs))
+		}
+		var body struct {
+			Products []map[string]any `json:"products"`
+		}
+		if err := json.Unmarshal([]byte(reqs[0].Body), &body); err != nil {
+			t.Fatal(err)
+		}
+		l := body.Products
+		if len(l) != 1 || l[0]["productKey"] != "virtual-machine" || l[0]["productInstanceId"] != testutil.VMID || l[0]["operationType"] != op {
+			t.Errorf("%s: body %s", verb, reqs[0].Body)
+		}
+	}
+}
+
+// TestPresetCreate_Body checks the request preset create sends: placed in
+// the project and given a line id when the file names neither.
+func TestPresetCreate_Body(t *testing.T) {
+	h, gw := commerce(t)
+	if r := h.run("preset", "create", "-f", "testdata/presets/network.yaml", "-o", "name"); r.code != 0 || r.out != testutil.CreatedPresetID+"\n" {
+		t.Fatalf("%d %q %s", r.code, r.out, r.err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(gw.Requests("POST", "/v2/presets")[0].Body), &body); err != nil {
+		t.Fatal(err)
+	}
+	line := body["definition"].(map[string]any)["products"].([]any)[0].(map[string]any)
+	if body["scopeLevel"] != "PROJECT" || body["scopeId"] != testutil.ProjectID.String() || line["ephemeralId"] != "00000000-0000-4000-8000-0000000e0001" {
+		t.Errorf("body %v", body)
+	}
+	// A scope in the file is kept; the file may come from stdin.
+	h, gw = commerce(t)
+	h.stdin = `{"presetKey":"k","presetType":"ORDER_TEMPLATE","name":"n","scopeLevel":"COMPANY","scopeId":"c1",` +
+		`"definition":{"products":[{"ephemeralId":"00000000-0000-4000-8000-0000000000aa","productKey":"network","scopeType":"project",` +
+		`"productId":"00000000-0000-4000-8000-000000000304","nodeVersionIds":[]}]}}`
+	if r := h.run("preset", "create", "-f", "-"); r.code != 0 {
+		t.Fatalf("stdin: %d %s", r.code, r.err)
+	}
+	b := gw.Requests("POST", "/v2/presets")[0].Body
+	if !strings.Contains(b, `"scopeLevel":"COMPANY"`) || !strings.Contains(b, `"scopeId":"c1"`) || !strings.Contains(b, "0000000000aa") {
+		t.Errorf("body %s", b)
+	}
+	// Not a mapping, or not a preset.
+	for _, in := range []string{"- a\n", `{"name": 3}`} {
+		h, _ = commerce(t)
+		h.stdin = in
+		if r := h.run("preset", "create", "-f", "-"); r.code != exitcode.Usage {
+			t.Errorf("%q: %d %s", in, r.code, r.err)
+		}
+	}
+}
+
+func TestDropped(t *testing.T) {
+	for _, tc := range []struct {
+		file, encoded, want string
+	}{
+		{`{"a":1}`, `{"a":1}`, ""},
+		{`{"a":1,"b":null,"c":[],"d":{},"e":"","f":false,"g":0}`, `{"a":1}`, ""},
+		{`{"a":{"x":1}}`, `{"a":{}}`, "a.x"},
+		{`{"l":[{"x":1},{"y":2}]}`, `{"l":[{"x":1}]}`, "l[1].y"},
+		{`{"l":[1]}`, `{"l":"s"}`, ""},
+	} {
+		var f, e any
+		_ = json.Unmarshal([]byte(tc.file), &f)
+		_ = json.Unmarshal([]byte(tc.encoded), &e)
+		if got := dropped(f, e, ""); got != tc.want {
+			t.Errorf("%s vs %s: %q, want %q", tc.file, tc.encoded, got, tc.want)
+		}
+	}
+}
+
+// TestDay2NeedCredentials checks that every B9 command fails with exit 6
+// before any API call when there are no credentials.
+func TestDay2NeedCredentials(t *testing.T) {
+	h := newHarness(t)
+	for _, args := range [][]string{
+		{"order", "list"}, {"order", "get", orderID}, {"order", "changes", orderID}, {"order", "wait", orderID},
+		{"instance", "list"}, {"instance", "get", vmID}, {"instance", "operations", vmID},
+		{"instance", "pause", vmID}, {"instance", "delete", vmID, "--yes"},
+		{"preset", "list"}, {"preset", "get", presetID}, {"preset", "create", "-f", "testdata/presets/network.yaml"},
+		{"preset", "delete", presetID, "--yes"},
+	} {
+		if r := h.run(args...); r.code != exitcode.Auth {
+			t.Errorf("%v: exit %d %s", args, r.code, r.err)
+		}
+	}
+}
+
+// TestDay2_APIRefusals checks that every B9 command passes an API refusal
+// through with exit 2, and that bad ids exit 1.
+func TestDay2_APIRefusals(t *testing.T) {
+	refuse := testutil.Reply(400, `{"code":"BAD_REQUEST","message":"refused"}`)
+	vm := "{scope}/product-instances/" + vmID
+	tests := []struct {
+		route [2]string
+		args  []string
+	}{
+		{[2]string{"GET", "{scope}/orders"}, []string{"order", "list"}},
+		{[2]string{"GET", "{scope}/orders/" + orderID + "/product-instance-changes"}, []string{"order", "changes", orderID}},
+		{[2]string{"GET", "{scope}/product-instances"}, []string{"instance", "list"}},
+		{[2]string{"GET", vm + "/operations"}, []string{"instance", "operations", vmID}},
+		{[2]string{"POST", "{scope}/orders"}, []string{"instance", "reboot", vmID}},
+		{[2]string{"GET", "{scope}/orders/" + testutil.OperateOrderID}, []string{"instance", "reboot", vmID, "--wait"}},
+		{[2]string{"GET", "/v2/presets"}, []string{"preset", "list"}},
+		{[2]string{"POST", "/v2/presets"}, []string{"preset", "create", "-f", "testdata/presets/network.yaml"}},
+		{[2]string{"DELETE", "/v2/presets/" + presetID}, []string{"preset", "delete", presetID, "--yes"}},
+	}
+	for _, tc := range tests {
+		h, gw := commerce(t)
+		gw.On(tc.route[0], tc.route[1], refuse)
+		if r := h.run(tc.args...); r.code != exitcode.APIRefusal {
+			t.Errorf("%v with %v refused: exit %d %s", tc.args, tc.route, r.code, r.err)
+		}
+	}
+	for _, args := range [][]string{{"order", "list", "--size", "0"}, {"order", "changes", "x"}, {"order", "wait", "x"},
+		{"instance", "list", "--page", "-1"}, {"instance", "get", "x"}, {"instance", "operations", "x"}, {"instance", "delete", "x", "--yes"},
+		{"preset", "list", "--size", "0"}, {"preset", "get", "x"}, {"preset", "delete", "x", "--yes"}} {
+		h, _ := commerce(t)
+		if r := h.run(args...); r.code != exitcode.Usage {
+			t.Errorf("%v: exit %d %s", args, r.code, r.err)
+		}
+	}
+	// The scope lookup before a preset create fails: no usable answer.
+	h, gw := commerce(t)
+	gw.FailProjects(500)
+	if r := h.run("preset", "create", "-f", "testdata/presets/network.yaml"); r.code == 0 {
+		t.Errorf("scope failure: exit 0")
+	}
+}
+
+// TestDay2Views covers the table views' edge values.
+func TestDay2Views(t *testing.T) {
+	before := broker.ACTIVE
+	ch := &emma.OrderChanges{Status: "completed", Steps: []broker.OrderStep{{Ordinal: 1, OrderType: "update", Status: "completed"}},
+		ProductInstances: []broker.OrderProductInstanceChange{{ProductKey: "vm", StatusBefore: &before, StatusAfter: broker.PAUSED,
+			Changes: broker.ProductInstanceChanges{
+				Attributes: &map[string]broker.FieldChange{"b": {}, "a": {}}, Links: &broker.LinkChanges{},
+				Price: &broker.FieldChange{}, ProductName: &broker.FieldChange{},
+			}}}}
+	v := changesView(ch)
+	if got := fmt.Sprint(v.Title, v.Rows); !strings.Contains(got, "Step:     1 update completed") || !strings.Contains(got, "ACTIVE PAUSED a, b, links, price, productName") {
+		t.Errorf("changes %s", got)
+	}
+	steps := []ofs.OrderStatusResponseStep{{Ordinal: 2, OrderType: "create", Status: "failed"}}
+	if got := fmt.Sprint(progressView(&emma.OrderProgress{Steps: &steps}).Rows); !strings.Contains(got, "[Step: 2 create failed]") || !strings.Contains(got, "[Created: -]") {
+		t.Errorf("progress %s", got)
+	}
+	in := &emma.Instance{Status: broker.DEGRADED}
+	if stateOf(in) != "DEGRADED" || instanceName(in) != "-" || uuidText(nil) != "-" {
+		t.Errorf("bare instance: %s %s", stateOf(in), instanceName(in))
+	}
+	five := 5.0
+	in.CurrentPrice = &broker.CostDelta{Currency: "EUR", CurrentMonthlyAmount: &five}
+	in.ParentLinks = []broker.ProductInstanceParentLink{{}}
+	in.Attributes = &[]broker.ProductAttributeValue{{AttributeKey: "bad", Value: func() {}}, {AttributeKey: "name", Value: 3}}
+	if got := fmt.Sprint(instanceView(in).Rows); !strings.Contains(got, "[Price: EUR 5.00/month]") || !strings.Contains(got, "[Parent:") ||
+		!strings.Contains(got, "[Name: -]") || !strings.Contains(got, "bad = 0x") {
+		t.Errorf("instance %s", got)
+	}
+	reason := preset.UndeployableReasonDELETED
+	if got := fmt.Sprint(presetView(&emma.Preset{UndeployableReason: &reason}).Rows); !strings.Contains(got, "[Deployable: no (DELETED)]") ||
+		!strings.Contains(got, "[Scope: -]") {
+		t.Errorf("preset %s", got)
+	}
+	if !isEmpty(nil) || isEmpty(true) || isEmpty(json.Number("1")) {
+		t.Error("isEmpty")
+	}
+}

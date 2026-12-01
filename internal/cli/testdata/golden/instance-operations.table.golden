@@ -1,0 +1,8 @@
+exit: 0
+--- stdout
+OPERATION   ELIGIBLE   IMMEDIATE   REVERSIBILITY   REASON
+PAUSE       yes        yes         REVERSIBLE      -
+RESUME      no         yes         REVERSIBLE      WRONG_PRODUCT_STATE (needs POWERED_OFF)
+REBOOT      yes        yes         REVERSIBLE      -
+DELETE      yes        no          DESTRUCTIVE     -
+--- stderr

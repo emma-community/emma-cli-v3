@@ -1,0 +1,12 @@
+exit: 3
+--- stdout
+Instance:   00000000-0000-4000-8000-000000000201 UPDATE
+Order:      00000000-0000-4000-8000-000000000202 (pause)
+Status:     failed
+Stage:      ATTENTION
+Reason:     provider reported the stop as failed
+State:      POWERED_ON (target POWERED_OFF or SUSPENDED or PAUSED)
+--- stderr
+Waiting for order 00000000-0000-4000-8000-000000000202 (at most 30m0s)…
+Checking that instance 00000000-0000-4000-8000-000000000201 is POWERED_OFF or SUSPENDED or PAUSED…
+Error: emma: order 00000000-0000-4000-8000-000000000202 ended failed (provider reported the stop as failed)

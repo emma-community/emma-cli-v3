@@ -1,0 +1,14 @@
+exit: 4
+--- stdout
+Order:       00000000-0000-4000-8000-000000000109
+Name:        sdk-b5-live
+Status:      accepted
+Stage:       DEPLOYING
+Type:        create
+Source:      PLAN
+Plan:        00000000-0000-4000-8000-00000000010c
+Created:     2026-11-30T18:04:02Z
+Resources:   network ×1
+--- stderr
+Waiting for order 00000000-0000-4000-8000-000000000109 (at most 40ms)…
+Error: order 00000000-0000-4000-8000-000000000109 is still accepted after 40ms; it may still finish, so do not order again: follow it with `emma order wait 00000000-0000-4000-8000-000000000109` or `emma order get 00000000-0000-4000-8000-000000000109`: emma: waiting for order 00000000-0000-4000-8000-000000000109: context deadline exceeded

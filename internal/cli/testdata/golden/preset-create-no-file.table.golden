@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: --file: open testdata/presets/nosuch.yaml: no such file or directory

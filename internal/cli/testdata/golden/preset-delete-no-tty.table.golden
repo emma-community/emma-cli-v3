@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: Delete preset 00000000-0000-4000-8000-00000000010e? needs an answer, but stdin is not a terminal: pass --yes

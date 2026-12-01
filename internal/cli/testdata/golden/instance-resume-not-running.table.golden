@@ -1,0 +1,11 @@
+exit: 3
+--- stdout
+Instance:   00000000-0000-4000-8000-000000000201 UPDATE
+Order:      00000000-0000-4000-8000-000000000202 (resume)
+Status:     completed
+Stage:      DONE
+State:      POWERED_OFF (target POWERED_ON or ACTIVE)
+--- stderr
+Waiting for order 00000000-0000-4000-8000-000000000202 (at most 30m0s)…
+Checking that instance 00000000-0000-4000-8000-000000000201 is POWERED_ON or ACTIVE…
+Error: order 00000000-0000-4000-8000-000000000202 completed, but instance 00000000-0000-4000-8000-000000000201 is POWERED_OFF, not POWERED_ON or ACTIVE: check it with `emma instance get 00000000-0000-4000-8000-000000000201`

@@ -1,0 +1,12 @@
+exit: 0
+--- stdout
+Preset:       00000000-0000-4000-8000-000000000301
+Key:          cli-preset
+Name:         cli-preset
+Type:         ORDER_TEMPLATE
+Version:      1 (DRAFT)
+Scope:        PROJECT 33333333-3333-4333-8333-333333333333
+Deployable:   yes
+Product:      network 00000000-0000-4000-8000-000000000303
+Updated:      2026-11-10T17:21:38Z
+--- stderr

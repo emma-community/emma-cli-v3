@@ -41,6 +41,7 @@ func commerce(t *testing.T) (*harness, *testutil.Gateway) {
 		}
 		a.randSuffix = func() string { return "a1b2c3" }
 		a.waitOptions = emma.WaitOptions{Interval: 5 * time.Millisecond, MaxInterval: 5 * time.Millisecond}
+		a.settleWindow = 40 * time.Millisecond
 	}
 	return h, gw
 }
@@ -207,7 +208,6 @@ func TestGolden_Order(t *testing.T) {
 	}
 	apply := []string{"apply", "-f", netFile}
 	order := []string{"plan", "order", planID}
-	with := func(base []string, more ...string) []string { return append(append([]string{}, base...), more...) }
 	runGolden(t, cases(
 		formats("plan-order", 0, with(order, "--yes"), "table", "json", "name"),
 		formats("plan-order-wait", 0, with(order, "--yes", "--wait"), "table", "json"),

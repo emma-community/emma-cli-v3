@@ -1,0 +1,10 @@
+presetKey: cli-preset
+presetType: ORDER_TEMPLATE
+name: cli-preset
+definition:
+  products:
+    - productKey: network
+      scopeType: project
+      productId: 00000000-0000-4000-8000-000000000304
+      nodeVersionIds: [00000000-0000-4000-8000-000000000305]
+      nodeVersion: 3

@@ -1,0 +1,89 @@
+exit: 0
+--- stdout
+{
+  "deployment": {
+    "createdAt": "2026-11-30T18:04:02.094756Z",
+    "createdBy": {
+      "userUid": "00000000-0000-4000-8000-00000000010b"
+    },
+    "id": "00000000-0000-4000-8000-000000000109",
+    "kind": "ORDER",
+    "name": "sdk-b5-live",
+    "order": {
+      "deploymentPlanId": "00000000-0000-4000-8000-00000000010c",
+      "finishedAt": "2026-11-30T18:04:05.234429Z",
+      "orderType": "create",
+      "status": "completed"
+    },
+    "resources": [
+      {
+        "count": 1,
+        "productKey": "network"
+      }
+    ],
+    "source": "PLAN",
+    "stage": "DONE",
+    "updatedAt": "2026-11-30T18:04:05.234429Z"
+  },
+  "orderId": "00000000-0000-4000-8000-000000000109",
+  "productInstances": [
+    {
+      "backfilled": false,
+      "changes": {},
+      "created": true,
+      "createdState": {
+        "attributes": {
+          "connectionType": "INTERNET_CONNECT",
+          "connectorVersion": "1.0.0",
+          "description": "emma-go-sdk-v3 B5 live order loop",
+          "mtu": 1500,
+          "name": "sdk-b5-live"
+        },
+        "links": [],
+        "nodeVersionId": "00000000-0000-4000-8000-00000000010d"
+      },
+      "firstChangedAt": "2026-11-30T18:04:02.170261Z",
+      "lastChangedAt": "2026-11-30T18:04:05.099215Z",
+      "productInstanceId": "00000000-0000-4000-8000-00000000010a",
+      "productKey": "network",
+      "resource": {
+        "attributes": [
+          {
+            "attributeKey": "connectionType",
+            "value": "INTERNET_CONNECT"
+          },
+          {
+            "attributeKey": "connectorVersion",
+            "value": "1.0.0"
+          },
+          {
+            "attributeKey": "description",
+            "value": "emma-go-sdk-v3 B5 live order loop"
+          },
+          {
+            "attributeKey": "mtu",
+            "value": 1500
+          },
+          {
+            "attributeKey": "name",
+            "value": "sdk-b5-live"
+          }
+        ],
+        "createdAt": "2026-11-30T18:04:02.141158Z",
+        "nodeVersionId": "00000000-0000-4000-8000-00000000010d",
+        "orderId": "00000000-0000-4000-8000-000000000109",
+        "parentLinks": [],
+        "productInstanceId": "00000000-0000-4000-8000-00000000010a",
+        "productKey": "network",
+        "projectGroupId": "22222222-2222-4222-8222-222222222222",
+        "projectId": "33333333-3333-4333-8333-333333333333",
+        "status": "ACTIVE"
+      },
+      "statusAfter": "ACTIVE",
+      "statusBefore": null
+    }
+  ],
+  "status": "completed",
+  "steps": []
+}
+--- stderr
