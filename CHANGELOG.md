@@ -23,6 +23,17 @@ exit codes are a contract from the first release.
 - `--set` paths take `[KEY]` (the line of that productKey,
   `products[subnet].attributes.cidr`) and `[*]` (every line that has the
   rest of the path). A placeholder refusal names the `[KEY]` path.
+- `emma provider accounts`: the provider account (`providerAccountId`) each
+  orderable provider's connector orders with, or the candidates where there
+  are several. Needs MANAGE.
+- `emma product types KEY --provider P --location L`: the compute types sold
+  at a location, with the CPU and RAM each implies, cheapest first.
+- `emma product cheapest KEY`: the product and the members created with it
+  priced at every place, cheapest first, one row per place (`--cpu`, `--ram`,
+  `--cpu-type`, `--provider`, `--location`, `--limit`).
+- `emma product template`: where the platform does not derive the product's
+  provider account, the account lookup fills it, or the placeholder lists the
+  candidates.
 
 ## v0.1.0-rc.1 (internal preview)
 
