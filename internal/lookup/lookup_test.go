@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -27,65 +26,44 @@ func client(t *testing.T) (*emma.Client, *testutil.Gateway) {
 	return c, gw
 }
 
-func ids() func() uuid.UUID {
-	var n atomic.Int64
-	return func() uuid.UUID { return uuid.MustParse(fmt.Sprintf("00000000-0000-4000-8000-0000000f%04d", n.Add(1))) }
-}
-
 func TestProviderAccounts(t *testing.T) {
 	c, _ := client(t)
-	got, err := ProviderAccounts(context.Background(), c, ids())
+	got, err := ProviderAccounts(context.Background(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var s []string
 	for _, a := range got {
-		s = append(s, fmt.Sprintf("%s/%s %v %q %d", a.ProviderCode, a.ConnectorName, a.AccountRequired, a.ProviderAccountID, len(a.ProviderAccountIDs)))
+		s = append(s, fmt.Sprintf("%s/%s %v %q %d %v", a.ProviderCode, a.ConnectorName, a.AccountRequired, a.ProviderAccountID,
+			len(a.ProviderAccountIDs), a.ProviderAccountIDs != nil))
 	}
-	want := `AWS/aws true "00000000-0000-4000-8000-000000000701" 1|AZURE/azure true "00000000-0000-4000-8000-000000000702" 1|` +
-		`GCP/gcp true "" 2|MEGAPORT/megaport false "" 0|OVH/ovh true "" 0`
+	want := `AWS/aws true "00000000-0000-4000-8000-000000000701" 1 true|AZURE/azure true "00000000-0000-4000-8000-000000000702" 1 true|` +
+		`GCP/gcp true "" 2 true|MEGAPORT/megaport false "" 0 true|OVH/ovh true "" 0 true`
 	if strings.Join(s, "|") != want {
 		t.Errorf("got  %s\nwant %s", strings.Join(s, "|"), want)
 	}
 }
 
-// TestAccountsFor reads only the account of the lines it asked about,
-// derived first.
-func TestAccountsFor(t *testing.T) {
+// TestProviderAccounts_NoneNeeded gives a connector that needs no account
+// none, whatever the resolution derived for its probe line.
+func TestProviderAccounts_NoneNeeded(t *testing.T) {
 	c, gw := client(t)
-	if got, err := AccountsFor(context.Background(), c, nil, ids()); err != nil || len(got) != 0 {
-		t.Errorf("no connectors: %v %v", got, err)
+	gw.On("POST", "{scope}/configuration-resolutions", testutil.AccountResolution(map[string][]string{"megaport": {"acc-m"}}))
+	got, err := ProviderAccounts(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if n := len(gw.Requests("POST", "{scope}/configuration-resolutions")); n != 0 {
-		t.Errorf("%d calls for no connector", n)
-	}
-	line := "00000000-0000-4000-8000-0000000f0001"
-	other := "00000000-0000-4000-8000-0000000f0999"
-	gw.On("POST", "{scope}/configuration-resolutions", testutil.Reply(200, `{"products":[],
-		"autoResolvedAttributes":[
-		  {"ephemeralId":"`+other+`","attributeKey":"providerAccountId","value":"x"},
-		  {"ephemeralId":"`+line+`","attributeKey":"cpuType","value":"STANDARD"},
-		  {"ephemeralId":"`+line+`","attributeKey":"providerAccountId","value":"acc-1","resolvedBy":"DERIVED"}],
-		"openAttributes":[
-		  {"ephemeralId":"`+line+`","attributeKey":"providerAccountId","permittedValues":["acc-1","acc-2"]},
-		  {"ephemeralId":"`+other+`","attributeKey":"providerAccountId","permittedValues":["y"]},
-		  {"ephemeralId":"`+line+`","attributeKey":"cpuCount"}],
-		"resolvedByUserAttributes":[]}`))
-	got, err := AccountsFor(context.Background(), c, []string{"aws"}, ids())
-	if err != nil || len(got) != 1 || !got["aws"].Derived || strings.Join(got["aws"].IDs, ",") != "acc-1" {
-		t.Errorf("%+v %v", got, err)
-	}
-	gw.On("POST", "{scope}/configuration-resolutions", testutil.Reply(200, `{"products":[],"autoResolvedAttributes":[],
-		"openAttributes":[{"ephemeralId":"`+line+`","attributeKey":"providerAccountId"}],"resolvedByUserAttributes":[]}`))
-	if got, err := AccountsFor(context.Background(), c, []string{"aws"}, ids()); err != nil || got["aws"].Derived || len(got["aws"].IDs) != 0 {
-		t.Errorf("open, no candidates: %+v %v", got, err)
+	for _, a := range got {
+		if a.ConnectorName == "megaport" && (a.ProviderAccountID != "" || len(a.ProviderAccountIDs) != 0) {
+			t.Errorf("megaport: %+v", a)
+		}
 	}
 }
 
-func TestProviders_Refused(t *testing.T) {
+func TestProviderAccounts_Refused(t *testing.T) {
 	c, gw := client(t)
 	gw.On("GET", "{scope}/orderable-providers", testutil.Reply(403, `{"code":"FORBIDDEN","message":"no"}`))
-	if _, err := ProviderAccounts(context.Background(), c, ids()); err == nil || !strings.Contains(err.Error(), "HTTP 403") {
+	if _, err := ProviderAccounts(context.Background(), c); err == nil || !strings.Contains(err.Error(), "HTTP 403") {
 		t.Errorf("err %v", err)
 	}
 }
@@ -94,20 +72,41 @@ func variant(p, loc string, amount float64) Variant {
 	return Variant{ProviderCode: p, LocationCode: loc, MonthlyAmount: amount}
 }
 
+func machine(p, loc, typ string, amount float64) Variant {
+	v := variant(p, loc, amount)
+	v.ProviderComputeType = typ
+	return v
+}
+
 // TestMerge keeps one variant per place, the cheapest, cheapest first, the
 // earlier list and the earlier row winning ties.
 func TestMerge(t *testing.T) {
 	shared := []Variant{variant("H", "hel1", 5.49), variant("A", "ap", 5.49), variant("G", "eu", 11)}
 	standard := []Variant{variant("G", "eu", 10), variant("X", "x", 5.49), variant("H", "hel1", 40)}
 	var got []string
-	for _, v := range Merge(shared, standard) {
+	for _, v := range Merge(1, shared, standard) {
 		got = append(got, fmt.Sprintf("%s/%s %v", v.ProviderCode, v.LocationCode, v.MonthlyAmount))
 	}
 	if want := "H/hel1 5.49|A/ap 5.49|X/x 5.49|G/eu 10"; strings.Join(got, "|") != want {
 		t.Errorf("got %s, want %s", strings.Join(got, "|"), want)
 	}
-	if len(Merge()) != 0 {
+	if len(Merge(1)) != 0 {
 		t.Error("empty")
+	}
+}
+
+// TestMerge_PerPlace keeps up to n machines per place, cheapest first, a
+// machine once.
+func TestMerge_PerPlace(t *testing.T) {
+	shared := []Variant{machine("H", "hel1", "cx23", 5), machine("H", "hel1", "cx33", 8), machine("G", "eu", "e2", 9),
+		machine("H", "hel1", "cx43", 15)}
+	standard := []Variant{machine("H", "hel1", "ccx13", 7), machine("G", "eu", "e2", 9), machine("G", "eu", "n2", 12)}
+	var got []string
+	for _, v := range Merge(2, shared, standard) {
+		got = append(got, fmt.Sprintf("%s/%s %s %v", v.ProviderCode, v.LocationCode, v.ProviderComputeType, v.MonthlyAmount))
+	}
+	if want := "H/hel1 cx23 5|H/hel1 ccx13 7|G/eu e2 9|G/eu n2 12"; strings.Join(got, "|") != want {
+		t.Errorf("got %s, want %s", strings.Join(got, "|"), want)
 	}
 }
 
@@ -164,6 +163,15 @@ func TestQuoteRequest(t *testing.T) {
 	if attrs[0].Value != "STANDARD" {
 		t.Error("the quote's lines changed")
 	}
+	q.PerPlace = 1
+	if req = q.request(""); req.Candidates.PerPlace != nil {
+		t.Errorf("perPlace 1 sent: %+v", req.Candidates)
+	}
+	q.LocationCodes, q.PerPlace = nil, 3
+	if req = q.request(""); req.Candidates == nil || req.Candidates.PerPlace == nil || *req.Candidates.PerPlace != 3 ||
+		req.Candidates.LocationCodes != nil {
+		t.Errorf("perPlace 3: %+v", req.Candidates)
+	}
 	q = Quote{Root: root, Lines: []emma.PriceLine{{EphemeralId: root}}}
 	if a := *q.request("HPC").Products[0].Attributes; len(a) != 1 || a[0].Value != "HPC" {
 		t.Errorf("no attributes: %+v", a)
@@ -185,6 +193,17 @@ func TestCheapest(t *testing.T) {
 	got, err = Cheapest(context.Background(), c, q)
 	if err != nil || len(got) != 4 || got[2].ProviderComputeType != "n2-standard-2" || got[2].CPUType != "STANDARD" {
 		t.Errorf("per CPU type: %+v %v", got, err)
+	}
+	q.PerPlace = 2
+	got, err = Cheapest(context.Background(), c, q)
+	var rows []string
+	for _, v := range got {
+		rows = append(rows, fmt.Sprintf("%s %s %v", v.LocationCode, v.ProviderComputeType, v.MonthlyAmount))
+	}
+	want := "aws-af-south-1 t3.small 5.49|aws-eu-west-3 t3.micro 5.49|aws-eu-west-3 t3.small 7.1|aws-af-south-1 t3.medium 9.12|" +
+		"gcp-europe-west1 n2-standard-2 10.24|gcp-europe-west1 e2-small 11.49|azure-westeurope B1ms 19.49|azure-westeurope B2s 34.1"
+	if err != nil || strings.Join(rows, "|") != want {
+		t.Errorf("per place 2: %v\n got %s\nwant %s", err, strings.Join(rows, "|"), want)
 	}
 	gw.On("POST", "{scope}/prices", testutil.Reply(400, `{"code":"BAD_REQUEST","message":"refused"}`))
 	if _, err := Cheapest(context.Background(), c, q); err == nil {

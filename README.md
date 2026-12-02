@@ -139,7 +139,7 @@ With both credential variables set, no config file is needed at all.
 | `emma product schema KEY` | the JSON Schema of a product's attributes (`-o json`) |
 | `emma product shapes KEY` | valid attribute combinations, e.g. vCPU × RAM (`-a ATTR`, `--where KEY=VALUE`) |
 | `emma product types KEY --provider P --location L` | the compute types sold at a location with the CPU and RAM each implies, cheapest first |
-| `emma product cheapest KEY` | the cheapest places to order a product at: provider, data centre, compute type, monthly price (`--cpu`, `--ram`, `--cpu-type`, `--provider`, `--location`, `--limit`) |
+| `emma product cheapest KEY` | the cheapest places to order a product at: provider, data centre, compute type, monthly price (`--cpu`, `--ram`, `--cpu-type`, `--provider`, `--location`, `--limit`, `--per-place`) |
 | `emma provider accounts` | the provider account each orderable provider's connector orders with (`providerAccountId`) |
 | `emma product template KEY` | a starter plan file: the product and every line the platform says it needs, linked (`--provider`, `--location`, `--template`, `--name`, `--set`, `--use`) |
 | `emma plan check -f FILE` | what the plan would be: price, limits, prerequisites, blockers; saves nothing |
@@ -347,8 +347,9 @@ MANAGE (an app below it exits 6) and saves nothing.
 
 - `emma provider accounts` lists, per provider and connector your project
   orders through, the provider account an order there uses. There is no
-  account read on the gateway yet: the CLI asks the platform to resolve one
-  machine line per connector and reads back the account it derives. Where the
+  account read on the gateway yet: the SDK's `Client.ProviderAccounts` asks
+  the platform to resolve one machine line per connector and reads back the
+  account it derives. Where the
   project group has several accounts for a connector, the row lists them
   (`one of …`) and a plan line must name one. `-o name` prints the ids.
 - `emma product types virtual-machine --provider HETZNER --location hel1`
@@ -363,9 +364,12 @@ MANAGE (an app below it exits 6) and saves nothing.
   RAM, the monthly price. `--cpu` and `--ram` are lower bounds (default 1 and
   1024 MB); `--cpu-type` picks one CPU type, else each is priced and a place
   shows its cheapest; `--provider` and `--location` keep those places;
-  `--limit` (default 10, 0 for all). Each place shows its cheapest machine
-  only. Prerequisites (the network chain) are not priced. `-o name` prints
-  `PROVIDER DATACENTRE TYPE`.
+  `--limit` (default 10, 0 for all). Each place shows its cheapest machine;
+  `--per-place N` (1–10) lists up to N there, the cheapest then the other
+  machines sold at that place, each its own row with the place repeated and
+  every row ranked by price (so a place's rows need not be adjacent; a place
+  may list fewer). Prerequisites (the network chain) are not priced. `-o
+  name` prints `PROVIDER DATACENTRE TYPE`.
 
 `product template` fills `providerAccountId` itself where the platform derives
 it (one account for the connector). Where it does not, the template runs the

@@ -3,7 +3,6 @@ package lookup
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -24,8 +23,9 @@ const (
 	AttrDataCenter  = "dataCenterName"
 )
 
-// Variant is one place the product can be ordered at, priced: the
-// cheapest configuration the platform found there for the lines.
+// Variant is one machine (configuration) the product can be ordered as at
+// one place, priced: the cheapest the platform found there for the lines,
+// or with Quote.PerPlace one of the other machines sold there.
 type Variant struct {
 	ProviderCode string `json:"providerCode"`
 	// LocationCode is the platform's place (hetzner-hel1); DataCenterName
@@ -55,19 +55,21 @@ type Quote struct {
 	// the values to price it at, one request each; their variants are
 	// merged. Empty: the lines as they are.
 	CPUTypes []string
+	// PerPlace is how many machines each place lists (1–10; 0 is 1): its
+	// cheapest, then the other machines sold there, cheapest first.
+	PerPlace int
 }
 
+// MaxPerPlace is the most machines a place lists (candidates.perPlace).
+const MaxPerPlace = 10
+
 // Cheapest prices q (POST {project}/prices, one request per CPU type, in
-// parallel) and returns the variants cheapest first, one per place: where
-// several CPU types are sold at a place, the cheapest. Ties keep the
-// platform's order, the earlier CPU type first. Saves nothing. Needs
-// MANAGE.
+// parallel) and returns the variants cheapest first, q.PerPlace per place
+// (one by default): where several CPU types are sold at a place, the
+// cheapest machines of all of them. Ties keep the platform's order, the
+// earlier CPU type first. Saves nothing. Needs MANAGE.
 //
-// TODO(SDK broker pin v0.2.1): candidates.perPlace (1–10) lists the other
-// machines sold at each place; SDK v0.1.0 (broker v0.2.0) cannot send it,
-// so each place shows its cheapest machine only.
-//
-// SDK: should become a Client.Cheapest over Client.Price, with perPlace.
+// SDK: should become a Client.Cheapest over Client.Price.
 func Cheapest(ctx context.Context, c *emma.Client, q Quote) ([]Variant, error) {
 	types := q.CPUTypes
 	if len(types) == 0 {
@@ -92,7 +94,7 @@ func Cheapest(ctx context.Context, c *emma.Client, q Quote) ([]Variant, error) {
 			return nil, err
 		}
 	}
-	return Merge(results...), nil
+	return Merge(max(q.PerPlace, 1), results...), nil
 }
 
 // request is q's price request with the product line's cpuType set to t
@@ -115,17 +117,20 @@ func (q Quote) request(t string) emma.PriceRequest {
 		lines[i].Attributes = &attrs
 	}
 	req := emma.PriceRequest{Products: lines}
-	candidates := map[string][]string{}
+	var cand broker.PriceRequestCandidates
 	if len(q.ProviderCodes) > 0 {
-		candidates["providerCodes"] = q.ProviderCodes
+		cand.ProviderCodes = &q.ProviderCodes
 	}
 	if len(q.LocationCodes) > 0 {
-		candidates["locationCodes"] = q.LocationCodes
+		cand.LocationCodes = &q.LocationCodes
 	}
-	if len(candidates) > 0 {
-		// The generated candidates type is anonymous: decode into it.
-		b, _ := json.Marshal(candidates)
-		_ = json.Unmarshal(b, &req.Candidates)
+	if q.PerPlace > 1 {
+		// Sent only above 1: one is the answer without it.
+		n := q.PerPlace
+		cand.PerPlace = &n
+	}
+	if cand != (broker.PriceRequestCandidates{}) {
+		req.Candidates = &cand
 	}
 	return req
 }
@@ -173,22 +178,28 @@ func text(v any) string {
 }
 
 // Merge joins variant lists, each cheapest first, into one cheapest first
-// with one variant per place (provider and location): the cheapest, the
-// earlier list winning a tie. Equal prices keep their order.
-func Merge(lists ...[]Variant) []Variant {
+// with up to perPlace variants per place (provider and location): its
+// cheapest, a machine (compute type) once, the earlier list winning a tie.
+// Equal prices keep their order.
+func Merge(perPlace int, lists ...[]Variant) []Variant {
 	var all []Variant
 	for _, l := range lists {
 		all = append(all, l...)
 	}
 	slices.SortStableFunc(all, func(a, b Variant) int { return cmp.Compare(a.MonthlyAmount, b.MonthlyAmount) })
-	seen := map[[2]string]bool{}
+	type place struct{ provider, location string }
+	count := map[place]int{}
+	seen := map[[3]string]bool{}
 	out := make([]Variant, 0, len(all))
 	for _, v := range all {
-		k := [2]string{v.ProviderCode, v.LocationCode}
-		if !seen[k] {
-			seen[k] = true
-			out = append(out, v)
+		p := place{v.ProviderCode, v.LocationCode}
+		m := [3]string{v.ProviderCode, v.LocationCode, v.ProviderComputeType}
+		if count[p] >= perPlace || seen[m] {
+			continue
 		}
+		count[p]++
+		seen[m] = true
+		out = append(out, v)
 	}
 	return out
 }

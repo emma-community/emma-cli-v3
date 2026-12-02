@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: --per-place must be 1–10

@@ -34,6 +34,16 @@ exit codes are a contract from the first release.
 - `emma product template`: where the platform does not derive the product's
   provider account, the account lookup fills it, or the placeholder lists the
   candidates.
+- `emma product cheapest --per-place N` (1–10, default 1): up to N machines
+  per place, its cheapest then the other machines sold there, each its own
+  row with the place repeated, every row ranked by price. `-o name` keeps
+  `PROVIDER DATACENTRE TYPE` per row.
+- On `emma-go-sdk-v3` v0.1.1 (broker spec v0.2.1). The provider account
+  lookup is the SDK's `Client.ProviderAccounts`: it now probes every
+  orderable connector, also those that need no account (whose row still
+  says `(none needed)`), and `product template`'s account fill reads the
+  orderable providers first. The price request's candidates are the SDK's
+  named type.
 
 ## v0.1.0-rc.1 (internal preview)
 

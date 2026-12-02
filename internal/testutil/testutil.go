@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -364,8 +365,11 @@ func Combinations() http.HandlerFunc {
 // Prices answers POST …/prices by the cpuType of the first line:
 // testdata/price-vm-{shared,standard,hpc}.json (shaped like dev's answers
 // for a machine and its system volume, scrubbed), SHARED when the line has
-// none. {{line0}} and {{line1}} in the fixture are the request's first two
-// lines' ephemeralIds.
+// none. With candidates.perPlace above 1 it answers
+// price-vm-{cpuType}-per-place.json where there is one (the broker v0.2.1
+// shape: a place's other machines as variants <key>#2, #3, … ranked with
+// the rest), keeping at most perPlace variants per place. {{line0}} and
+// {{line1}} in the fixture are the request's first two lines' ephemeralIds.
 func Prices() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -376,6 +380,9 @@ func Prices() http.HandlerFunc {
 					Value        any    `json:"value"`
 				} `json:"attributes"`
 			} `json:"products"`
+			Candidates struct {
+				PerPlace *int `json:"perPlace"`
+			} `json:"candidates"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		cpuType := "shared"
@@ -386,7 +393,18 @@ func Prices() http.HandlerFunc {
 				}
 			}
 		}
-		out := string(Fixture("price-vm-" + cpuType + ".json"))
+		name := "price-vm-" + cpuType + ".json"
+		perPlace := 1
+		if body.Candidates.PerPlace != nil && *body.Candidates.PerPlace > 1 {
+			perPlace = *body.Candidates.PerPlace
+			if _, err := fixtures.Open("testdata/price-vm-" + cpuType + "-per-place.json"); err == nil {
+				name = "price-vm-" + cpuType + "-per-place.json"
+			}
+		}
+		out := string(Fixture(name))
+		if perPlace > 1 {
+			out = keepPerPlace(out, perPlace)
+		}
 		for i, p := range body.Products {
 			out = strings.ReplaceAll(out, fmt.Sprintf("{{line%d}}", i), p.EphemeralID)
 		}
@@ -394,6 +412,32 @@ func Prices() http.HandlerFunc {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(out))
 	}
+}
+
+// keepPerPlace drops from a price answer the variants ranked below n at
+// their place: <key>#k with k > n.
+func keepPerPlace(answer string, n int) string {
+	var p map[string]any
+	if err := json.Unmarshal([]byte(answer), &p); err != nil {
+		panic(err)
+	}
+	variants, _ := p["variants"].([]any)
+	kept := []any{}
+	for _, v := range variants {
+		id := fmt.Sprint(v.(map[string]any)["variantId"])
+		if i := strings.LastIndex(id, "#"); i >= 0 {
+			if k, err := strconv.Atoi(id[i+1:]); err == nil && k > n {
+				continue
+			}
+		}
+		kept = append(kept, v)
+	}
+	p["variants"] = kept
+	b, err := json.Marshal(p)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
 }
 
 // Orders answers POST …/orders by the body: an order from a plan with
