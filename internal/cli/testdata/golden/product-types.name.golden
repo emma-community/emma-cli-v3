@@ -1,0 +1,9 @@
+exit: 0
+--- stdout
+t3.small
+t4g.small
+t3.micro
+t3.medium
+c5.large
+t3.xlarge
+--- stderr

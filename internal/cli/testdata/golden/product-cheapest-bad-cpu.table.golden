@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: --cpu and --ram must be ≥ 1 and --limit ≥ 0

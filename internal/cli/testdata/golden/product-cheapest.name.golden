@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+AWS af-south-1 t3.small
+AWS eu-west-3 t3.micro
+GCP europe-west1 n2-standard-2
+AZURE westeurope B1ms
+--- stderr

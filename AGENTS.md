@@ -58,38 +58,55 @@ printf '%s\n' "$EMMA_CLIENT_SECRET" | emma auth login --contour dev \
 emma auth logout --context dev --yes -o json
 ```
 
-### Create something: template → --set → check → apply
+### Create something: accounts → cheapest → template → check → apply
 
 ```sh
-# 1. What may each attribute be? (JSON Schema; enum, minimum, maximum, required)
-emma product schema virtual-machine -o json
-emma product shapes virtual-machine -o json          # valid cpuCount × ramSizeMb pairs
+# 1. Which provider accounts may the plan name? (needs MANAGE; exit 6 below it)
+emma provider accounts -o json
+#    .items[]: {providerCode, connectorName, providerAccountId, providerAccountIds}.
+#    providerAccountId is set where the platform derives it (one account);
+#    else pick one of providerAccountIds and --set it below.
 
-# 2. A plan file of the machine and every line the platform says it needs
-#    (volume, security group, subnet, subnetwork, network…), linked. Set the
-#    machine's own values here: the platform derives the other lines' values
-#    from them (the volume's size and disk type from the compute type).
+# 2. Where is it cheapest? Places cheapest first, one row per place.
+emma product cheapest virtual-machine --cpu 2 --ram 4096 --limit 5 -o json
+#    .items[]: {providerCode, dataCenterName, providerComputeType, cpuType,
+#    cpuCount, ramSizeMb, monthlyAmount, currency, chosenConfiguration}.
+#    The compute types sold at one place: emma product types virtual-machine
+#    --provider P --location L -o json (cheapest first, no price).
+read -r P L T <<< "$(emma product cheapest virtual-machine --cpu 2 --ram 4096 --limit 1 -o name)"
+
+# 3. A plan file of the machine and every line the platform says it needs
+#    (volume, security group, subnet, subnetwork, network…), linked, at the
+#    chosen place. Set the machine's own values here: the platform derives the
+#    other lines' values from them (the volume's size and disk type from the
+#    compute type) and fills providerAccountId where it derives it.
 VM='products[virtual-machine].attributes'
-emma product template virtual-machine --provider HETZNER --location hel1 --name agent-vm \
-  --set "$VM.providerAccountId=…" --set "$VM.providerComputeType=cx23" \
-  --set "$VM.cpuType=SHARED" --set "$VM.cpuCount=2" --set "$VM.ramSizeMb=4096" \
-  -o yaml > vm.yaml
+emma product template virtual-machine --provider "$P" --location "$L" --name agent-vm \
+  --set "$VM.providerComputeType=$T" --set "$VM.cpuType=SHARED" \
+  --set "$VM.cpuCount=2" --set "$VM.ramSizeMb=4096" -o yaml > vm.yaml
+#    Use the cpuType, cpuCount and ramSizeMb of the row you picked.
+#    Several accounts: add --set "products[*].attributes.providerAccountId=ID".
 #    Reuse a running instance instead of creating it, and what only it needed:
 #    add --use subnet=INSTANCE_ID (any productKey of a line).
 
-# 3. Fill what is left ("<required: …>"; plan check names the --set path),
+# 4. Fill what is left ("<required: …>"; plan check names the --set path),
 #    and check: saves nothing, exits 0 when the check ran.
 emma plan check -f vm.yaml -o json --set 'products[subnet].attributes.cidr=10.20.0.0/24'
 #    Go on only if .isExecutable is true; else read .blockers and .openAttributes.
 #    Address lines by productKey (products[subnet]) or index; products[*].attributes.KEY
 #    sets KEY on every line that has it.
 
-# 4. Save, order and wait, with the same --set flags.
+# 5. Save, order and wait, with the same --set flags.
 emma apply -f vm.yaml --set 'products[subnet].attributes.cidr=10.20.0.0/24' \
   --yes --wait --timeout 30m -o json
 #    stdout: {"plan": …, "order": {"orderId": …}, "progress": {"status": "completed"}}
 ```
 
+- `provider accounts`, `product types`, `product cheapest` and `product
+  template` need MANAGE: exit 6 with `status` 403 means the app's level is
+  too low; stop and tell the user.
+- `product cheapest` lists each place's cheapest machine only; a place that
+  sells nothing at the shape is left out.
 - `apply` exit 2 with `code` `PLAN_NOT_EXECUTABLE`: the plan had blockers
   (`details.blockers`); apply deleted the plan it saved. Fix the file.
 - `apply`/`plan order` exit 2 with `code` `CONFLICT` and

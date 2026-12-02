@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+TYPE        CPU TYPE   CPU   RAM MB
+t3.small    SHARED     2     4096
+t4g.small   SHARED     2     4096
+t3.micro    SHARED     1     2048
+t3.medium   SHARED     2     4096
+c5.large    HPC        2     8192
+t3.xlarge   SHARED     8     16384
+--- stderr

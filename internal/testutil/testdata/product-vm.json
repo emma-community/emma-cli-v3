@@ -87,6 +87,13 @@
    "valueType": "string"
   },
   {
+   "attributeKey": "providerComputeType",
+   "displayName": "Provider Compute Type",
+   "isMandatory": true,
+   "isPriceDefining": true,
+   "valueType": "string"
+  },
+  {
    "attributeKey": "spot",
    "defaultValue": false,
    "displayName": "Spot",

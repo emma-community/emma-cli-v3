@@ -1,0 +1,202 @@
+exit: 0
+--- stdout
+{
+  "items": [
+    {
+      "providerCode": "AWS",
+      "locationCode": "aws-af-south-1",
+      "dataCenterName": "af-south-1",
+      "providerComputeType": "t3.small",
+      "cpuType": "SHARED",
+      "cpuCount": "2",
+      "ramSizeMb": "4096",
+      "monthlyAmount": 5.49,
+      "currency": "EUR",
+      "chosenConfiguration": [
+        {
+          "attributeKey": "dataCenterName",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "af-south-1"
+        },
+        {
+          "attributeKey": "dataCenterName",
+          "ephemeralId": "00000000-0000-4000-8000-000000000700",
+          "value": "af-south-1"
+        },
+        {
+          "attributeKey": "providerComputeType",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "t3.small"
+        },
+        {
+          "attributeKey": "providerDiskType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000700",
+          "value": "SSD"
+        },
+        {
+          "attributeKey": "cpuCount",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "2"
+        },
+        {
+          "attributeKey": "ramSizeMb",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "4096"
+        },
+        {
+          "attributeKey": "sizeGb",
+          "ephemeralId": "00000000-0000-4000-8000-000000000700",
+          "value": "40"
+        }
+      ]
+    },
+    {
+      "providerCode": "AWS",
+      "locationCode": "aws-eu-west-3",
+      "dataCenterName": "eu-west-3",
+      "providerComputeType": "t3.micro",
+      "cpuType": "SHARED",
+      "cpuCount": "2",
+      "ramSizeMb": "1024",
+      "monthlyAmount": 5.49,
+      "currency": "EUR",
+      "chosenConfiguration": [
+        {
+          "attributeKey": "dataCenterName",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "eu-west-3"
+        },
+        {
+          "attributeKey": "dataCenterName",
+          "ephemeralId": "00000000-0000-4000-8000-000000000700",
+          "value": "eu-west-3"
+        },
+        {
+          "attributeKey": "providerComputeType",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "t3.micro"
+        },
+        {
+          "attributeKey": "providerDiskType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000700",
+          "value": "SSD"
+        },
+        {
+          "attributeKey": "cpuCount",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "2"
+        },
+        {
+          "attributeKey": "ramSizeMb",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "1024"
+        },
+        {
+          "attributeKey": "sizeGb",
+          "ephemeralId": "00000000-0000-4000-8000-000000000700",
+          "value": "8"
+        }
+      ]
+    },
+    {
+      "providerCode": "GCP",
+      "locationCode": "gcp-europe-west1",
+      "dataCenterName": "europe-west1",
+      "providerComputeType": "n2-standard-2",
+      "cpuType": "STANDARD",
+      "cpuCount": "2",
+      "ramSizeMb": "8192",
+      "monthlyAmount": 10.24,
+      "currency": "EUR",
+      "chosenConfiguration": [
+        {
+          "attributeKey": "dataCenterName",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "europe-west1"
+        },
+        {
+          "attributeKey": "dataCenterName",
+          "ephemeralId": "00000000-0000-4000-8000-000000000700",
+          "value": "europe-west1"
+        },
+        {
+          "attributeKey": "providerComputeType",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "n2-standard-2"
+        },
+        {
+          "attributeKey": "providerDiskType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000700",
+          "value": "SSD"
+        },
+        {
+          "attributeKey": "cpuCount",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "2"
+        },
+        {
+          "attributeKey": "ramSizeMb",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "8192"
+        },
+        {
+          "attributeKey": "sizeGb",
+          "ephemeralId": "00000000-0000-4000-8000-000000000700",
+          "value": "10"
+        }
+      ]
+    },
+    {
+      "providerCode": "AZURE",
+      "locationCode": "azure-westeurope",
+      "dataCenterName": "westeurope",
+      "providerComputeType": "B1ms",
+      "cpuType": "SHARED",
+      "cpuCount": "1",
+      "ramSizeMb": "2048",
+      "monthlyAmount": 19.49,
+      "currency": "EUR",
+      "chosenConfiguration": [
+        {
+          "attributeKey": "dataCenterName",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "westeurope"
+        },
+        {
+          "attributeKey": "dataCenterName",
+          "ephemeralId": "00000000-0000-4000-8000-000000000700",
+          "value": "westeurope"
+        },
+        {
+          "attributeKey": "providerComputeType",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "B1ms"
+        },
+        {
+          "attributeKey": "providerDiskType",
+          "ephemeralId": "00000000-0000-4000-8000-000000000700",
+          "value": "SSD"
+        },
+        {
+          "attributeKey": "cpuCount",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "1"
+        },
+        {
+          "attributeKey": "ramSizeMb",
+          "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+          "value": "2048"
+        },
+        {
+          "attributeKey": "sizeGb",
+          "ephemeralId": "00000000-0000-4000-8000-000000000700",
+          "value": "30"
+        }
+      ]
+    }
+  ],
+  "page": 0,
+  "size": 4,
+  "total": 4
+}
+--- stderr

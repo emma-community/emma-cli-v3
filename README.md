@@ -138,6 +138,9 @@ With both credential variables set, no config file is needed at all.
 | `emma product get KEY` | a product and its attribute definitions |
 | `emma product schema KEY` | the JSON Schema of a product's attributes (`-o json`) |
 | `emma product shapes KEY` | valid attribute combinations, e.g. vCPU × RAM (`-a ATTR`, `--where KEY=VALUE`) |
+| `emma product types KEY --provider P --location L` | the compute types sold at a location with the CPU and RAM each implies, cheapest first |
+| `emma product cheapest KEY` | the cheapest places to order a product at: provider, data centre, compute type, monthly price (`--cpu`, `--ram`, `--cpu-type`, `--provider`, `--location`, `--limit`) |
+| `emma provider accounts` | the provider account each orderable provider's connector orders with (`providerAccountId`) |
 | `emma product template KEY` | a starter plan file: the product and every line the platform says it needs, linked (`--provider`, `--location`, `--template`, `--name`, `--set`, `--use`) |
 | `emma plan check -f FILE` | what the plan would be: price, limits, prerequisites, blockers; saves nothing |
 | `emma plan create -f FILE` | save the plan; shows the same and the plan id |
@@ -336,6 +339,46 @@ emma product template virtual-machine --provider HETZNER --location hel1 --name 
 emma plan check -f vm.yaml --set 'products[subnet].attributes.cidr=10.20.0.0/24'
 ```
 
+### Lookups: accounts, compute types, the cheapest place
+
+A machine's plan line needs a `providerAccountId` and a
+`providerComputeType`. Three read-only commands find them; each needs
+MANAGE (an app below it exits 6) and saves nothing.
+
+- `emma provider accounts` lists, per provider and connector your project
+  orders through, the provider account an order there uses. There is no
+  account read on the gateway yet: the CLI asks the platform to resolve one
+  machine line per connector and reads back the account it derives. Where the
+  project group has several accounts for a connector, the row lists them
+  (`one of …`) and a plan line must name one. `-o name` prints the ids.
+- `emma product types virtual-machine --provider HETZNER --location hel1`
+  lists the compute types sold there with the CPU type, count and RAM each
+  implies, cheapest first as the platform ranks them (no price). It is
+  `emma product shapes KEY -a providerComputeType -a cpuType -a cpuCount -a
+  ramSizeMb --where providerCode=P --where dataCenterName=L`.
+- `emma product cheapest virtual-machine` prices the product with the members
+  the platform creates with it (the system volume, from the same resolution
+  `product template` uses) at every place, and lists the places cheapest
+  first: provider, data centre, the compute type chosen there, its CPU and
+  RAM, the monthly price. `--cpu` and `--ram` are lower bounds (default 1 and
+  1024 MB); `--cpu-type` picks one CPU type, else each is priced and a place
+  shows its cheapest; `--provider` and `--location` keep those places;
+  `--limit` (default 10, 0 for all). Each place shows its cheapest machine
+  only. Prerequisites (the network chain) are not priced. `-o name` prints
+  `PROVIDER DATACENTRE TYPE`.
+
+`product template` fills `providerAccountId` itself where the platform derives
+it (one account for the connector). Where it does not, the template runs the
+same account lookup: one account fills the value, several are listed in the
+placeholder (`<required: string, one of A|B>`).
+
+```sh
+read -r p l t <<< "$(emma product cheapest virtual-machine --limit 1 -o name)"
+emma product template virtual-machine --provider "$p" --location "$l" --name web \
+  --set "products[virtual-machine].attributes.providerComputeType=$t" > vm.yaml
+emma plan check -f vm.yaml --set 'products[subnet].attributes.cidr=10.20.0.0/24'
+```
+
 ### `--set PATH=VALUE`
 
 Overrides one value of the plan file before it is sent; repeatable, applied
@@ -425,7 +468,7 @@ either, nor does `--watch`.
 | `emma config spot-configs` | `emma product shapes virtual-machine --where spot=true` |
 | `emma config k8s-configs` | `emma product shapes kubernetes-node-group` |
 | `emma config volume-configs` | `emma product shapes data-volume` |
-| `emma provider list` | `emma product list`: v3 lists what can be ordered, not providers |
+| `emma provider list` | `emma product list`: v3 lists what can be ordered, not providers; `emma provider accounts` lists the provider accounts |
 | `emma provider location-list`, `datacenter-list`, `os-list` | `emma product template KEY --provider P --location L [--template ID]` picks and checks them |
 | `emma provider accelerator-list` | **none** |
 | `emma vm list` | `emma instance list --product virtual-machine` |

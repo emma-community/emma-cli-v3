@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+Error: product "network" has no providerComputeType: list its shapes with `emma product shapes network`

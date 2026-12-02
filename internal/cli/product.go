@@ -29,7 +29,8 @@ plan file for one of them.
 A product is what can be ordered (network, virtual-machine, data-volume…);
 what an order creates is a product instance.`,
 	}
-	cmd.AddCommand(a.productListCmd(), a.productGetCmd(), a.productTemplateCmd(), a.productShapesCmd(), a.productSchemaCmd())
+	cmd.AddCommand(a.productListCmd(), a.productGetCmd(), a.productTemplateCmd(), a.productShapesCmd(), a.productSchemaCmd(),
+		a.productTypesCmd(), a.productCheapestCmd())
 	return cmd
 }
 
@@ -248,26 +249,16 @@ func (a *App) shapes(cmd *cobra.Command, key string, f shapesFlags) error {
 			return exitcode.Usagef("product %q has no price-defining attributes: name the attributes to combine with --attribute", key)
 		}
 	}
-	req := emma.CombinationRequest{Products: []broker.CombinationProduct{{AttributeKeys: attrs, EphemeralId: line, ProductKey: key}}}
-	if len(selections) > 0 {
-		req.Selections = &selections
-	}
-	pg, err := c.Products().Combinations(cmd.Context(), req, pr)
+	pg, rows, err := a.combinations(cmd, c, key, attrs, line, selections, pr)
 	if err != nil {
 		return err
 	}
-	rows := make([][]string, 0, len(pg.Content))
 	names := make([]string, 0, len(pg.Content))
 	for _, s := range pg.Content {
-		row := make([]string, len(attrs))
 		var pairs []string
 		for _, v := range s.Values {
-			if i := slices.Index(attrs, v.AttributeKey); i >= 0 {
-				row[i] = fmt.Sprint(v.Value)
-			}
 			pairs = append(pairs, fmt.Sprintf("%s=%v", v.AttributeKey, v.Value))
 		}
-		rows = append(rows, row)
 		names = append(names, strings.Join(pairs, ","))
 	}
 	headers := make([]string, len(attrs))
@@ -278,6 +269,32 @@ func (a *App) shapes(cmd *cobra.Command, key string, f shapesFlags) error {
 		Data:    output.NewList(pg.Content, pg.Number, pg.Size, int64(pg.TotalElements)),
 		Headers: headers, Rows: rows, Names: names,
 	})
+}
+
+// combinations reads one page of the combinations of key's attrs on the
+// line, narrowed by selections, and their table rows (a column per attr).
+func (a *App) combinations(cmd *cobra.Command, c *emma.Client, key string, attrs []string, line uuid.UUID,
+	selections []broker.KeyedAttributeValue, pr emma.PageRequest,
+) (*emma.CombinationPage, [][]string, error) {
+	req := emma.CombinationRequest{Products: []broker.CombinationProduct{{AttributeKeys: attrs, EphemeralId: line, ProductKey: key}}}
+	if len(selections) > 0 {
+		req.Selections = &selections
+	}
+	pg, err := c.Products().Combinations(cmd.Context(), req, pr)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows := make([][]string, 0, len(pg.Content))
+	for _, s := range pg.Content {
+		row := make([]string, len(attrs))
+		for _, v := range s.Values {
+			if i := slices.Index(attrs, v.AttributeKey); i >= 0 {
+				row[i] = fmt.Sprint(v.Value)
+			}
+		}
+		rows = append(rows, row)
+	}
+	return pg, rows, nil
 }
 
 // maxShapeAttributes is how many attributes the broker combines at most.
@@ -432,6 +449,9 @@ func (a *App) template(cmd *cobra.Command, key string, f templateFlags) error {
 		}
 	}
 	if err := a.topology(cmd, file, use); err != nil {
+		return err
+	}
+	if err := a.fillAccount(cmd, c, file); err != nil {
 		return err
 	}
 	for _, s := range f.sets {

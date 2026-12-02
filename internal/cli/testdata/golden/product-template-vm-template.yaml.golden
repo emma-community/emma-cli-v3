@@ -21,6 +21,7 @@ products:
       ramSizeMb: '<required: integer>'
       templateId: 36
       driverProfile: NONE
+      providerComputeType: '<required: string>'
   - productKey: volume
     operationType: CREATE
     ephemeralId: 00000000-0000-4000-8000-000000000700

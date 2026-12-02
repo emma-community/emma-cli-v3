@@ -53,6 +53,11 @@ exit: 0
       "title": "Provider Account",
       "x-emma-price-defining": true
     },
+    "providerComputeType": {
+      "type": "string",
+      "title": "Provider Compute Type",
+      "x-emma-price-defining": true
+    },
     "ramSizeMb": {
       "type": "integer",
       "title": "RAM (MB)",
@@ -85,7 +90,8 @@ exit: 0
     "name",
     "cpuType",
     "cpuCount",
-    "ramSizeMb"
+    "ramSizeMb",
+    "providerComputeType"
   ],
   "additionalProperties": false
 }

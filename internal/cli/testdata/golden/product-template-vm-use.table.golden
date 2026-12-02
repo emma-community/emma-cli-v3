@@ -3,7 +3,7 @@ exit: 0
 # Plan file: 4 CREATE lines: product "virtual-machine" (Virtual Machine) and what the platform
 # says it needs: the products created with it and its prerequisites, linked.
 
-#   products[0]  virtual-machine          the product asked for; open: cpuCount, ramSizeMb
+#   products[0]  virtual-machine          the product asked for; open: cpuCount, ramSizeMb, providerComputeType
 #   products[1]  volume                   created with products[0]; open: providerDiskType
 #   products[2]  security-group           needed by products[0]
 #   products[3]  sg-rule-emma-management  created with products[2]
@@ -45,6 +45,7 @@ products:
       ramSizeMb: '<required: integer>' # integer, required
       templateId: 49 # integer; from --template 49 (Amazon Linux 2023)
       driverProfile: NONE # string, default NONE; from --template 49 (Amazon Linux 2023)
+      providerComputeType: '<required: string>' # string, required
   - productKey: volume
     operationType: CREATE
     ephemeralId: 00000000-0000-4000-8000-000000000700
