@@ -82,7 +82,9 @@ func TestSet(t *testing.T) {
 		{"empty path", "=1", nil, "empty path"},
 		{"index first", "[0]=1", nil, "needs a key"},
 		{"stray ]", "a]=1", nil, "needs a key"},
-		{"bad index", "products[a]=1", nil, `index "a"`},
+		{"unknown productKey", "products[a]=1", nil, `products has no element of productKey "a"`},
+		{"bad index", "products[1x]=1", nil, `index "1x"`},
+		{"empty selector", "products[]=1", nil, "empty []"},
 		{"negative index", "products[-1]=1", nil, `index "-1"`},
 		{"unclosed", "products[0=1", nil, "unclosed ["},
 		{"junk after index", "products[0]x.a=1", nil, `unexpected "x"`},
@@ -111,6 +113,97 @@ func TestSet(t *testing.T) {
 				t.Errorf("got  %s\nwant %s", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestSet_Selectors addresses lines by productKey and all lines with [*].
+func TestSet_Selectors(t *testing.T) {
+	const file = `name: x
+products:
+  - productKey: vm
+    attributes: {acc: '<required: string>', cpu: 1}
+  - productKey: subnet
+    attributes: {acc: '<required: string>', cidr: '<required: string>'}
+  - productKey: network
+    attributes: {name: n}
+  - productKey: dup
+  - productKey: dup
+`
+	tests := []struct {
+		name, expr string
+		want       string // the products after, as JSON
+		err        string
+	}{
+		{"by key", "products[subnet].attributes.cidr=10.0.0.0/24", `"cidr":"10.0.0.0/24"`, ""},
+		{"by key new attribute", "products[vm].attributes.customerKey=\"1\"", `"customerKey":"1"`, ""},
+		{"every line that has it", "products[*].attributes.acc=a1",
+			`{"acc":"a1","cpu":1},"productKey":"vm"},{"attributes":{"acc":"a1","cidr"`, ""},
+		{"every line by key below", "products[*].productKey=k", `[{"attributes"`, ""},
+		{"nobody has it", "products[*].attributes.nosuch=1", "", "no element of products has attributes.nosuch"},
+		{"ambiguous key", "products[dup].quantity=2", "", `several elements of productKey "dup" (3 and 4)`},
+		{"selector into map", "name[vm]=1", "", "name is a string"},
+		{"selector on map", "products[vm].attributes[*]=1", "", "products[vm].attributes is a map: use .KEY, not [*]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := mustParse(t, file)
+			err := Set(doc, tt.expr)
+			if tt.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.err) {
+					t.Fatalf("err %v, want %q", err, tt.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _ := json.Marshal(doc["products"])
+			if !strings.Contains(string(got), tt.want) {
+				t.Errorf("got  %s\nwant %s", got, tt.want)
+			}
+		})
+	}
+	// [*] over an empty list, and as the last step.
+	doc := mustParse(t, "name: x\nproducts: []\nlist: [1, 2]\n")
+	if err := Set(doc, "products[*].a=1"); err == nil || !strings.Contains(err.Error(), "products is empty") {
+		t.Errorf("empty list: %v", err)
+	}
+	if err := Set(doc, "list[*]=0"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(doc["list"]); string(got) != "[0,0]" {
+		t.Errorf("list %s", got)
+	}
+	// exists: a path through lists and scalars.
+	m := mustParse(t, "a: [{b: 1}]\nc: 1\nl: [{productKey: k, v: 1}]\n")
+	for path, want := range map[string]bool{"a[0].b": true, "a[1].b": false, "a.b": false, "c.d": false, "l[k].v": true, "l[z].v": false, "a[*].b": false} {
+		steps, err := parsePath(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := exists(m, steps); got != want {
+			t.Errorf("exists(%s) = %v", path, got)
+		}
+	}
+}
+
+// TestRequest_PlaceholderHint names the line by productKey when that key is
+// unique.
+func TestRequest_PlaceholderHint(t *testing.T) {
+	tests := map[string]string{
+		"name: p\nproducts:\n  - {productKey: vm}\n  - {productKey: subnet, attributes: {cidr: '<required: string>'}}\n": "--set products[subnet].attributes.cidr=VALUE",
+		"name: p\nproducts:\n  - {productKey: s, attributes: {a: '<required: x>'}}\n  - {productKey: s}\n":               "--set products[0].attributes.a=VALUE",
+		"name: p\nproducts:\n  - {productKey: 'a.b', attributes: {a: '<required: x>'}}\n":                                "--set products[0].attributes.a=VALUE",
+		"name: p\nproducts:\n  - {attributes: {a: '<required: x>'}}\n":                                                   "--set products[0].attributes.a=VALUE",
+	}
+	for in, want := range tests {
+		_, err := Request(mustParse(t, in), mint)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err %v, want %q", in, err, want)
+		}
+	}
+	if got := byKey(map[string]any{}, "products[3].a"); got != "products[3].a" {
+		t.Errorf("out of range: %s", got)
 	}
 }
 

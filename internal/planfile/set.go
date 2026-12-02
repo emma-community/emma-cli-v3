@@ -12,29 +12,46 @@ import (
 // A --set expression is PATH=VALUE.
 //
 // PATH is a dotted path from the top of the plan file: map keys separated by
-// ".", each optionally followed by list indexes in brackets, 0-based:
+// ".", each optionally followed by list selectors in brackets:
 //
 //	name
-//	products[0].attributes.cpuCount
+//	products[0].attributes.cpuCount               index, 0-based
+//	products[virtual-machine].attributes.cpuCount  the one line of that productKey
+//	products[*].attributes.providerAccountId       every line that has the key
 //	products[0].attributes.tags[1]
 //
 // A missing map key is created (as a map, or a list when an index follows).
 // An index may name an existing element or the one just past the end, which
-// appends. Keys cannot contain ".", "[" or "]".
+// appends. [KEY] (not a number) names the one element whose productKey is
+// KEY; none or several is an error. [*] sets the value in every element
+// where the rest of the path already exists, and is an error when there is
+// none: it fills a key the lines have, it adds it to none. Keys cannot
+// contain ".", "[" or "]".
 //
 // VALUE is read as one YAML value: 4 is a number, true a boolean, null a
 // null, [a, b] a list, {k: v} a map, anything else a string. Quote it to
 // force a string: name="007". An empty VALUE is the empty string.
 
-// step is one step of a path: a map key, or a list index.
+// step is one step of a path: a map key, or a list selector: an index, a
+// productKey (sel) or every element (all).
 type step struct {
 	key   string
 	index int
 	isIdx bool
+	sel   string
+	all   bool
 }
 
+// isList reports whether s selects in a list.
+func (s step) isList() bool { return s.isIdx || s.sel != "" || s.all }
+
 func (s step) String() string {
-	if s.isIdx {
+	switch {
+	case s.all:
+		return "[*]"
+	case s.sel != "":
+		return "[" + s.sel + "]"
+	case s.isIdx:
 		return fmt.Sprintf("[%d]", s.index)
 	}
 	return s.key
@@ -64,15 +81,33 @@ func parsePath(path string) ([]step, error) {
 			if end < 0 {
 				return nil, fmt.Errorf("path %q: unclosed [", path)
 			}
-			n, err := strconv.Atoi(rest[1:end])
-			if err != nil || n < 0 {
-				return nil, fmt.Errorf("path %q: index %q is not a number ≥ 0", path, rest[1:end])
+			st, err := selector(rest[1:end])
+			if err != nil {
+				return nil, fmt.Errorf("path %q: %w", path, err)
 			}
-			steps = append(steps, step{index: n, isIdx: true})
+			steps = append(steps, st)
 			rest = rest[end+1:]
 		}
 	}
 	return steps, nil
+}
+
+// selector parses what stands between [ and ]: a number is an index, * every
+// element, anything else a productKey.
+func selector(s string) (step, error) {
+	switch {
+	case s == "*":
+		return step{all: true}, nil
+	case s == "":
+		return step{}, errors.New("empty []")
+	case s[0] == '-' || (s[0] >= '0' && s[0] <= '9'):
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 0 {
+			return step{}, fmt.Errorf("index %q is not a number ≥ 0", s)
+		}
+		return step{index: n, isIdx: true}, nil
+	}
+	return step{sel: s}, nil
 }
 
 // ParseValue reads the VALUE of a --set expression as one YAML value.
@@ -117,8 +152,8 @@ func setIn(root map[string]any, steps []step, v any) error {
 		where := pathString(steps[:i])
 		switch c := cur.(type) {
 		case map[string]any:
-			if s.isIdx {
-				return fmt.Errorf("%s is a map: use .KEY, not [%d]", where, s.index)
+			if s.isList() {
+				return fmt.Errorf("%s is a map: use .KEY, not %s", where, s)
 			}
 			if last {
 				c[s.key] = v
@@ -133,8 +168,18 @@ func setIn(root map[string]any, steps []step, v any) error {
 			put = func(n any) { c[key] = n }
 			cur = next
 		case []any:
-			if !s.isIdx {
+			if !s.isList() {
 				return fmt.Errorf("%s is a list: use [INDEX], not .%s", where, s.key)
+			}
+			if s.all {
+				return setAll(c, steps, i, v)
+			}
+			if s.sel != "" {
+				n, err := byProductKey(c, s.sel, where)
+				if err != nil {
+					return err
+				}
+				s = step{index: n, isIdx: true}
 			}
 			if s.index > len(c) {
 				return fmt.Errorf("%s has %d element(s): index %d is past the end (use [%d] to append)", where, len(c), s.index, len(c))
@@ -164,10 +209,90 @@ func setIn(root map[string]any, steps []step, v any) error {
 	return nil
 }
 
+// byProductKey is the index of the one element of list whose productKey is
+// key.
+func byProductKey(list []any, key, where string) (int, error) {
+	found := -1
+	for i, e := range list {
+		if m, ok := e.(map[string]any); ok && m["productKey"] == key {
+			if found >= 0 {
+				return 0, fmt.Errorf("%s has several elements of productKey %q (%d and %d): use the index", where, key, found, i)
+			}
+			found = i
+		}
+	}
+	if found < 0 {
+		return 0, fmt.Errorf("%s has no element of productKey %q", where, key)
+	}
+	return found, nil
+}
+
+// setAll sets v below every element of list, the steps[at] [*] of steps,
+// where the rest of the path already exists.
+func setAll(list []any, steps []step, at int, v any) error {
+	rest := steps[at+1:]
+	n := 0
+	for i, e := range list {
+		if len(rest) == 0 {
+			list[i] = v
+			n++
+			continue
+		}
+		m, ok := e.(map[string]any)
+		if !ok || !exists(m, rest) {
+			continue
+		}
+		if err := setIn(m, rest, v); err != nil {
+			return err
+		}
+		n++
+	}
+	switch {
+	case n > 0:
+	case len(list) == 0:
+		return fmt.Errorf("%s is empty", pathString(steps[:at]))
+	default:
+		return fmt.Errorf("no element of %s has %s", pathString(steps[:at]), pathString(rest))
+	}
+	return nil
+}
+
+// exists reports whether every map key of steps is present below m; list
+// steps must name existing elements.
+func exists(m map[string]any, steps []step) bool {
+	var cur any = m
+	for _, s := range steps {
+		switch c := cur.(type) {
+		case map[string]any:
+			next, ok := c[s.key]
+			if s.isList() || !ok {
+				return false
+			}
+			cur = next
+		case []any:
+			switch {
+			case s.isIdx && s.index < len(c):
+				cur = c[s.index]
+			case s.sel != "":
+				n, err := byProductKey(c, s.sel, "")
+				if err != nil {
+					return false
+				}
+				cur = c[n]
+			default:
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // empty is the container a missing step is created as: a list when the
 // step below it is an index, else a map.
 func empty(next step) any {
-	if next.isIdx {
+	if next.isList() {
 		return []any{}
 	}
 	return map[string]any{}
@@ -179,7 +304,7 @@ func pathString(steps []step) string {
 	}
 	var b strings.Builder
 	for i, s := range steps {
-		if i > 0 && !s.isIdx {
+		if i > 0 && !s.isList() {
 			b.WriteByte('.')
 		}
 		b.WriteString(s.String())

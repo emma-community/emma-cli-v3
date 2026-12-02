@@ -6,9 +6,20 @@ exit: 0
     {
       "productKey": "virtual-machine",
       "operationType": "CREATE",
+      "ephemeralId": "00000000-0000-4000-8000-0000000e0001",
+      "links": [
+        {
+          "side": "FROM",
+          "counterpartEphemeralId": "00000000-0000-4000-8000-000000000707"
+        },
+        {
+          "side": "FROM",
+          "counterpartEphemeralId": "00000000-0000-4000-8000-000000000706"
+        }
+      ],
       "attributes": {
         "connectorName": "aws",
-        "providerAccountId": "<required: string>",
+        "providerAccountId": "00000000-0000-4000-8000-000000000701",
         "dataCenterName": "af-south-1",
         "locationId": "00000000-0000-4000-8000-000000000100",
         "name": "virtual-machine-a1b2c3",
@@ -18,6 +29,93 @@ exit: 0
         "templateId": 49,
         "driverProfile": "NONE"
       }
+    },
+    {
+      "productKey": "volume",
+      "operationType": "CREATE",
+      "ephemeralId": "00000000-0000-4000-8000-000000000700",
+      "links": [
+        {
+          "side": "TO",
+          "counterpartEphemeralId": "00000000-0000-4000-8000-0000000e0001"
+        }
+      ],
+      "attributes": {
+        "connectorName": "aws",
+        "providerAccountId": "00000000-0000-4000-8000-000000000701",
+        "dataCenterName": "af-south-1",
+        "name": "virtual-machine-a1b2c3-volume",
+        "type": "SSD",
+        "sizeGb": 8,
+        "providerDiskType": "<required: string>"
+      }
+    },
+    {
+      "productKey": "security-group",
+      "operationType": "CREATE",
+      "ephemeralId": "00000000-0000-4000-8000-000000000707",
+      "attributes": {
+        "name": "virtual-machine-a1b2c3-security-group"
+      }
+    },
+    {
+      "productKey": "subnet",
+      "operationType": "CREATE",
+      "ephemeralId": "00000000-0000-4000-8000-000000000706",
+      "links": [
+        {
+          "side": "TO",
+          "counterpartEphemeralId": "00000000-0000-4000-8000-000000000709"
+        },
+        {
+          "side": "FROM",
+          "counterpartEphemeralId": "00000000-0000-4000-8000-000000000708"
+        }
+      ],
+      "attributes": {
+        "name": "virtual-machine-a1b2c3-subnet",
+        "connectorName": "aws",
+        "providerAccountId": "00000000-0000-4000-8000-000000000701",
+        "dataCenterName": "af-south-1",
+        "cidr": "<required: string>"
+      }
+    },
+    {
+      "productKey": "subnetwork",
+      "operationType": "CREATE",
+      "ephemeralId": "00000000-0000-4000-8000-000000000708",
+      "links": [
+        {
+          "side": "TO",
+          "counterpartEphemeralId": "00000000-0000-4000-8000-000000000709"
+        }
+      ],
+      "attributes": {
+        "providerAccountId": "00000000-0000-4000-8000-000000000701",
+        "dataCenterName": "af-south-1",
+        "name": "virtual-machine-a1b2c3-subnetwork",
+        "connectorName": "aws"
+      }
+    },
+    {
+      "productKey": "network",
+      "operationType": "CREATE",
+      "ephemeralId": "00000000-0000-4000-8000-000000000709",
+      "attributes": {
+        "name": "virtual-machine-a1b2c3-network"
+      }
+    },
+    {
+      "productKey": "sg-rule-emma-management",
+      "operationType": "CREATE",
+      "ephemeralId": "00000000-0000-4000-8000-00000000070a",
+      "links": [
+        {
+          "side": "TO",
+          "counterpartEphemeralId": "00000000-0000-4000-8000-000000000707"
+        }
+      ],
+      "attributes": {}
     }
   ]
 }

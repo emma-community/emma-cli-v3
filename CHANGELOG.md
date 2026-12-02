@@ -7,6 +7,23 @@ exit codes are a contract from the first release.
 
 ## Unreleased
 
+- `emma product template` prints the whole topology of a product: after the
+  product's line, a line for every product the platform says it needs (the
+  members created with it and its closed prerequisite chain, from the
+  platform's configuration and prerequisite resolutions), each with its
+  `ephemeralId`, the `links[]` the platform states and the values it settled.
+  A Hetzner machine's template is the machine, its volume, security group and
+  rule, subnet, subnetwork and network. Prerequisites the platform finds in
+  the project are linked by instance id. Needs MANAGE now.
+- `emma product template --use KEY=INSTANCE_ID` links to a running instance
+  instead of creating that line and the lines only it needed.
+- `emma product template --set products[LINE].attributes.KEY=VALUE`: the
+  product's own values go to the platform, which fills what it derives from
+  them on the other lines.
+- `--set` paths take `[KEY]` (the line of that productKey,
+  `products[subnet].attributes.cidr`) and `[*]` (every line that has the
+  rest of the path). A placeholder refusal names the `[KEY]` path.
+
 ## v0.1.0-rc.1 (internal preview)
 
 The first release candidate, for internal review only: a pre-release in the

@@ -40,7 +40,9 @@ type fileFlags struct {
 }
 
 const setHelp = `PATH=VALUE: override one value of the plan file (repeatable), for example
-products[0].attributes.cpuCount=4; VALUE is read as YAML, quote it to force a string`
+products[0].attributes.cpuCount=4, products[virtual-machine].attributes.cpuCount=4
+(the line of that productKey) or products[*].attributes.providerAccountId=ID (every
+line that has it); VALUE is read as YAML, quote it to force a string`
 
 func (f *fileFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVarP(&f.file, "file", "f", "", "plan file, YAML or JSON (- for stdin)")
@@ -85,8 +87,11 @@ fields as they are. A "<required: …>" placeholder left by ` + "`emma product t
 is refused.
 
 --set PATH=VALUE overrides one value before the plan is sent: PATH is dotted
-map keys with [N] list indexes (products[0].attributes.cpuCount); a missing
-key is created and [N] one past the end appends. VALUE is one YAML value:
+map keys with list selectors: [N] an index (products[0].attributes.cpuCount),
+[KEY] the one line of that productKey (products[subnet].attributes.cidr), [*]
+every line where the rest of the path exists
+(products[*].attributes.providerAccountId). A missing key is created, [N] one
+past the end appends; [*] only fills what is there. VALUE is one YAML value:
 4, true, null, [a, b] and {k: v} are typed, anything else is a string; quote
 it to force a string (name="007").`
 
