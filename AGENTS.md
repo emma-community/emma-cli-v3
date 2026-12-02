@@ -67,7 +67,8 @@ emma provider accounts -o json
 #    providerAccountId is set where the platform derives it (one account);
 #    else pick one of providerAccountIds and --set it below.
 
-# 2. Where is it cheapest? Places cheapest first, one row per place.
+# 2. Where is it cheapest? Places cheapest first, one row per place
+#    (--per-place N: up to N machines per place, each its own row).
 emma product cheapest virtual-machine --cpu 2 --ram 4096 --limit 5 -o json
 #    .items[]: {providerCode, dataCenterName, providerComputeType, cpuType,
 #    cpuCount, ramSizeMb, monthlyAmount, currency, chosenConfiguration}.
@@ -105,8 +106,10 @@ emma apply -f vm.yaml --set 'products[subnet].attributes.cidr=10.20.0.0/24' \
 - `provider accounts`, `product types`, `product cheapest` and `product
   template` need MANAGE: exit 6 with `status` 403 means the app's level is
   too low; stop and tell the user.
-- `product cheapest` lists each place's cheapest machine only; a place that
-  sells nothing at the shape is left out.
+- `product cheapest` lists each place's cheapest machine; `--per-place N`
+  (1–10) lists up to N there, each a row of its own with the place repeated,
+  all rows ranked by price (group by providerCode + dataCenterName). A place
+  that sells nothing at the shape is left out; one may list fewer than N.
 - `apply` exit 2 with `code` `PLAN_NOT_EXECUTABLE`: the plan had blockers
   (`details.blockers`); apply deleted the plan it saved. Fix the file.
 - `apply`/`plan order` exit 2 with `code` `CONFLICT` and

@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+The 5 cheapest of 8 machines (--limit 0 for all):
+PROVIDER   LOCATION       TYPE            CPU TYPE   CPU   RAM MB   MONTHLY
+AWS        af-south-1     t3.small        SHARED     2     4096     5.49 EUR
+AWS        eu-west-3      t3.micro        SHARED     2     1024     5.49 EUR
+AWS        eu-west-3      t3.small        SHARED     2     2048     7.10 EUR
+AWS        af-south-1     t3.medium       SHARED     2     8192     9.12 EUR
+GCP        europe-west1   n2-standard-2   STANDARD   2     8192     10.24 EUR
+--- stderr

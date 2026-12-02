@@ -45,6 +45,9 @@ func TestGolden_Lookups(t *testing.T) {
 		formats("product-cheapest-limit", 0, []string{"product", "cheapest", "virtual-machine", "--limit", "2"}, "table"),
 		formats("product-cheapest-standard", 0, []string{"product", "cheapest", "virtual-machine", "--cpu-type", "standard", "--cpu", "2",
 			"--ram", "8192", "--provider", "gcp", "--location", "europe-west1"}, "table"),
+		formats("product-cheapest-per-place", 0, []string{"product", "cheapest", "virtual-machine", "--per-place", "3"}, "table", "json", "name"),
+		formats("product-cheapest-per-place-limit", 0, []string{"product", "cheapest", "virtual-machine", "--per-place", "2", "--limit", "5"}, "table"),
+		formats("product-cheapest-bad-per-place", exitcode.Usage, []string{"product", "cheapest", "virtual-machine", "--per-place", "11"}, "table"),
 		formats("product-cheapest-bad-cpu", exitcode.Usage, []string{"product", "cheapest", "virtual-machine", "--cpu", "0"}, "table"),
 		formats("product-cheapest-network-cpu", exitcode.Usage, []string{"product", "cheapest", "network", "--cpu", "2"}, "table"),
 		formats("product-cheapest-network-cpu-type", exitcode.Usage, []string{"product", "cheapest", "network", "--cpu-type", "HPC"}, "table"),
@@ -58,8 +61,8 @@ func TestGolden_Lookups(t *testing.T) {
 	))
 }
 
-// TestProviderAccounts_Request checks the lookup: one machine line per
-// connector that needs an account, only its connectorName fixed.
+// TestProviderAccounts_Request checks the lookup (the SDK's): one machine
+// line per orderable connector, only its connectorName fixed.
 func TestProviderAccounts_Request(t *testing.T) {
 	h, gw := commerce(t)
 	if r := h.run("provider", "accounts", "-o", "name"); r.code != 0 {
@@ -81,7 +84,7 @@ func TestProviderAccounts_Request(t *testing.T) {
 		}
 		conns = append(conns, a.Value.(string))
 	}
-	if want := []string{"aws", "azure", "gcp", "ovh"}; !slices.Equal(conns, want) {
+	if want := []string{"aws", "azure", "gcp", "megaport", "ovh"}; !slices.Equal(conns, want) {
 		t.Errorf("connectors %v, want %v", conns, want)
 	}
 }
@@ -162,6 +165,21 @@ func TestProductCheapest_Requests(t *testing.T) {
 	if !slices.Equal(cpuTypes, []string{"HPC", "SHARED", "STANDARD"}) {
 		t.Errorf("cpu types %v", cpuTypes)
 	}
+	for _, req := range reqs {
+		if strings.Contains(req.Body, `"perPlace":`) && !strings.Contains(req.Body, `"perPlace":null`) {
+			t.Errorf("perPlace sent without --per-place: %s", req.Body)
+		}
+	}
+	h, gw = commerce(t)
+	if r := h.run("product", "cheapest", "virtual-machine", "--per-place", "4"); r.code != 0 {
+		t.Fatalf("--per-place: %d %s", r.code, r.err)
+	}
+	for _, req := range gw.Requests("POST", "{scope}/prices") {
+		if !strings.Contains(req.Body, `"perPlace":4`) {
+			t.Errorf("perPlace not sent: %s", req.Body)
+		}
+	}
+	h, _ = commerce(t)
 	if r := h.run("product", "cheapest", "virtual-machine", "--cpu-type", "hpc"); r.code != 0 || r.out != "No items found.\n" {
 		t.Errorf("no HPC variant: %d %q %s", r.code, r.out, r.err)
 	}
@@ -241,6 +259,13 @@ func TestTemplate_Accounts(t *testing.T) {
 			testutil.Reply(403, forbidden)))
 		if r := h.run(vm...); r.code != exitcode.Auth {
 			t.Errorf("lookup refused: %d %s", r.code, r.err)
+		}
+		h, gw = commerce(t)
+		gw.On("GET", "{scope}/orderable-providers", testutil.Reply(200, `{"providers":[{"providerCode":"GCP","connectorNames":["gcp"],"accountRequired":true}]}`))
+		gw.On("POST", "{scope}/configuration-resolutions", testutil.Sequence(vmResolution(t, dropRootAccount),
+			testutil.AccountResolution(testutil.Accounts)))
+		if r := h.run(vm...); r.code != 0 || !strings.Contains(r.out, "providerAccountId: '<required: string>'") {
+			t.Errorf("connector not orderable: %d %s", r.code, r.out)
 		}
 		h, gw = commerce(t)
 		gw.On("POST", "{scope}/configuration-resolutions", testutil.Sequence(vmResolution(t, dropRootAccount),

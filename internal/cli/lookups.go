@@ -53,7 +53,7 @@ providerAccountIds}.`,
 			if err != nil {
 				return err
 			}
-			accounts, err := lookup.ProviderAccounts(cmd.Context(), c, a.newID)
+			accounts, err := lookup.ProviderAccounts(cmd.Context(), c)
 			if err != nil {
 				return err
 			}
@@ -93,15 +93,17 @@ func (a *App) fillAccount(cmd *cobra.Command, c *emma.Client, file *planfile.Fil
 	if !ok || !file.Unanswered(lookup.AttrProviderAccount) {
 		return nil
 	}
-	accounts, err := lookup.AccountsFor(cmd.Context(), c, []string{fmt.Sprint(conn)}, a.newID)
+	accounts, err := lookup.ProviderAccounts(cmd.Context(), c)
 	if err != nil {
 		return err
 	}
-	switch ac := accounts[fmt.Sprint(conn)]; {
-	case ac.Derived:
-		file.Fill(lookup.AttrProviderAccount, ac.IDs[0], "emma provider accounts")
-	case len(ac.IDs) > 0:
-		file.Offer(lookup.AttrProviderAccount, ac.IDs)
+	i := slices.IndexFunc(accounts, func(ac lookup.ProviderAccount) bool { return ac.ConnectorName == fmt.Sprint(conn) })
+	switch {
+	case i < 0:
+	case accounts[i].ProviderAccountID != "":
+		file.Fill(lookup.AttrProviderAccount, accounts[i].ProviderAccountID, "emma provider accounts")
+	case len(accounts[i].ProviderAccountIDs) > 0:
+		file.Offer(lookup.AttrProviderAccount, accounts[i].ProviderAccountIDs)
 	}
 	return nil
 }
@@ -197,7 +199,7 @@ func (a *App) types(cmd *cobra.Command, key string, f typesFlags) error {
 
 type cheapestFlags struct {
 	provider, location, cpuType string
-	cpu, ram, limit             int
+	cpu, ram, limit, perPlace   int
 }
 
 func (a *App) productCheapestCmd() *cobra.Command {
@@ -219,7 +221,11 @@ priced and each place shows its cheapest. --provider and --location keep the
 places of that provider or location code. --limit caps the rows (default
 10; 0 for all).
 
-Each place shows its cheapest machine only.
+Each place shows its cheapest machine. --per-place N (1–10) lists up to N
+machines per place: its cheapest, then the other machines sold there
+(another compute type), each its own row with the place repeated, every
+row ranked together by price, so a place's machines need not be adjacent.
+A place may list fewer than N.
 
 Order the one you pick with the place and type it names:
 
@@ -230,6 +236,7 @@ Order the one you pick with the place and type it names:
 every value the platform chose (chosenConfiguration).`,
 		Example: `  emma product cheapest virtual-machine
   emma product cheapest virtual-machine --cpu 4 --ram 8192 --provider HETZNER
+  emma product cheapest virtual-machine --provider HETZNER --location hel1 --per-place 5
   read -r p l t <<< "$(emma product cheapest virtual-machine --limit 1 -o name)"`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error { return a.cheapest(cmd, args[0], f) },
@@ -241,12 +248,16 @@ every value the platform chose (chosenConfiguration).`,
 	fl.IntVar(&f.cpu, "cpu", 1, "at least this many CPUs")
 	fl.IntVar(&f.ram, "ram", 1024, "at least this much RAM, in MB")
 	fl.IntVar(&f.limit, "limit", 10, "rows to show; 0 for all")
+	fl.IntVar(&f.perPlace, "per-place", 1, "machines to list per place, cheapest first (1–10)")
 	return cmd
 }
 
 func (a *App) cheapest(cmd *cobra.Command, key string, f cheapestFlags) error {
 	if f.cpu < 1 || f.ram < 1 || f.limit < 0 {
 		return exitcode.Usagef("--cpu and --ram must be ≥ 1 and --limit ≥ 0")
+	}
+	if f.perPlace < 1 || f.perPlace > lookup.MaxPerPlace {
+		return exitcode.Usagef("--per-place must be 1–%d", lookup.MaxPerPlace)
 	}
 	ctx := cmd.Context()
 	c, _, err := a.client(ctx)
@@ -258,7 +269,7 @@ func (a *App) cheapest(cmd *cobra.Command, key string, f cheapestFlags) error {
 		return err
 	}
 	file := planfile.Template(planfile.TemplateInput{Product: d, Name: key + "-" + a.suffix(), ID: a.newID()})
-	q := lookup.Quote{Root: file.RootID()}
+	q := lookup.Quote{Root: file.RootID(), PerPlace: f.perPlace}
 	for _, s := range []struct {
 		flag, key string
 		value     int
@@ -310,7 +321,11 @@ func (a *App) cheapest(cmd *cobra.Command, key string, f cheapestFlags) error {
 		names = append(names, strings.Join([]string{v.ProviderCode, v.DataCenterName, v.ProviderComputeType}, " "))
 	}
 	var title []string
-	if total > len(variants) {
+	switch {
+	case total <= len(variants):
+	case f.perPlace > 1:
+		title = []string{fmt.Sprintf("The %d cheapest of %d machines (--limit 0 for all):", len(variants), total)}
+	default:
 		title = []string{fmt.Sprintf("The %d cheapest of %d places (--limit 0 for all):", len(variants), total)}
 	}
 	return a.render(output.View{
