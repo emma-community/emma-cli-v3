@@ -489,3 +489,40 @@ func TestOrderList_PagingFallsBackToTheRequest(t *testing.T) {
 		}
 	}
 }
+
+// TestInstanceReboot_FailedOrderExits3 (C8, M2): a failed reboot order is a
+// failure even when the machine reads POWERED_ON, which it did before the
+// reboot too. The report names the order and the state read.
+func TestInstanceReboot_FailedOrderExits3(t *testing.T) {
+	h, gw := commerce(t)
+	gw.On("GET", "{scope}/orders/"+testutil.OperateOrderID, testutil.Reply(200, "order-operate-failed.json"))
+	gw.On("GET", "{scope}/product-instances/"+testutil.VMID, vmReads("instance-vm-on.json", "instance-vm-on.json"))
+	r := h.run("instance", "reboot", testutil.VMID, "--wait", "-o", "json")
+	if r.code != exitcode.OrderFailed {
+		t.Fatalf("exit %d, want %d: %s", r.code, exitcode.OrderFailed, r.err)
+	}
+	var rep struct {
+		Code    string
+		Details map[string]any
+	}
+	if err := json.Unmarshal([]byte(r.err), &rep); err != nil {
+		t.Fatalf("stderr is not the error document: %v: %s", err, r.err)
+	}
+	if rep.Code != "ORDER_FAILED" || rep.Details["state"] != "POWERED_ON" || rep.Details["orderId"] != testutil.OperateOrderID {
+		t.Errorf("code %q, details %v: want ORDER_FAILED with the order and state POWERED_ON", rep.Code, rep.Details)
+	}
+	if strings.Contains(r.err, "took effect") {
+		t.Errorf("a failed reboot still claims it took effect: %s", r.err)
+	}
+}
+
+// TestInstanceReboot_CompletedKeepsExit0 [guard]: the order and the machine
+// agree.
+func TestInstanceReboot_CompletedKeepsExit0(t *testing.T) {
+	h, gw := commerce(t)
+	gw.On("GET", "{scope}/orders/"+testutil.OperateOrderID, testutil.Reply(200, "order-operate-completed.json"))
+	gw.On("GET", "{scope}/product-instances/"+testutil.VMID, vmReads("instance-vm-on.json", "instance-vm-on.json"))
+	if r := h.run("instance", "reboot", testutil.VMID, "--wait", "-o", "json"); r.code != 0 {
+		t.Errorf("exit %d: %s", r.code, r.err)
+	}
+}
