@@ -449,6 +449,10 @@ func (a *App) checkState(ctx context.Context, c *emma.Client, id uuid.UUID, acti
 	state := stateOf(in)
 	res.Instance, res.State = in, &InstanceState{State: state, Target: target, Reached: reached}
 	switch {
+	case reached && orderErr != nil && action == emma.ActionReboot:
+		// A reboot's target is the state the machine was already in, so
+		// reaching it proves nothing: the failed order stands (C8).
+		return failedWithState(orderErr, res, id, state, target)
 	case reached && orderErr != nil:
 		a.warn(res, fmt.Sprintf("order %s ended with status %s, but instance %s is %s, the state %s aims at: the %s took effect "+
 			"(order fulfilment can report an operation that worked as failed)", res.Order.OrderId, res.Progress.Status, id, state,
@@ -465,6 +469,25 @@ func (a *App) checkState(ctx context.Context, c *emma.Client, id uuid.UUID, acti
 			"orderId": res.Order.OrderId, "orderStatus": res.Progress.Status,
 			"productInstanceId": id, "state": state, "target": target,
 		},
+	}
+}
+
+// failedWithState is a failed day-2 order that the instance's state does not
+// excuse: exit 3, ORDER_FAILED, with the state read in the details.
+func failedWithState(orderErr error, res *ActionResult, id uuid.UUID, state string, target []string) error {
+	details := map[string]any{
+		"orderId": res.Order.OrderId, "status": res.Progress.Status,
+		"productInstanceId": id, "state": state, "target": target,
+	}
+	var failed *emma.OrderFailedError
+	if errors.As(orderErr, &failed) && failed.Order != nil && failed.Order.StatusReason != nil {
+		details["statusReason"] = *failed.Order.StatusReason
+	}
+	return &exitcode.StateError{
+		Code: "ORDER_FAILED",
+		Msg: fmt.Sprintf("%v; instance %s reads %s, which the failed order does not prove it changed: check it with `emma instance get %s` before acting",
+			orderErr, id, state, id),
+		Details: details,
 	}
 }
 

@@ -145,12 +145,12 @@ emma instance operations "$id" -o json | jq '.operations[] | select(.operationTy
 
 # 3. Reboot and wait. Branch on the exit code:
 emma instance reboot "$id" --wait --timeout 15m -o json
-#    0: done. stdout {action, order, progress, instance, instanceState}; if
-#       .warning is set, the order said failed but the machine is POWERED_ON:
-#       the reboot took effect (OFS #349), do not reboot again.
-#    3: ORDER_FAILED (the machine is not POWERED_ON) or
-#       INSTANCE_NOT_IN_TARGET_STATE (the order completed, the machine is not
-#       POWERED_ON): read stderr .details; tell the user.
+#    0: done. stdout {action, order, progress, instance, instanceState}.
+#    3: ORDER_FAILED (the order failed, whatever state the machine reads:
+#       POWERED_ON proves nothing for a reboot) or INSTANCE_NOT_IN_TARGET_STATE
+#       (the order completed, the machine is not POWERED_ON): exit 3: the order
+#       failed; read stderr .details.state and the instance
+#       (`emma instance get`) before acting, and tell the user.
 #    4: still running: `emma order wait <order id from stdout> -o json`.
 ```
 

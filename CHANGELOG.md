@@ -22,6 +22,10 @@ Behaviour changes:
 - The default config directory is tightened to 0700 when it is wider; a
   directory chosen with `--config` only gets a warning when others can write
   it.
+- `emma instance reboot --wait` with a failed order now exits 3
+  (`ORDER_FAILED`, `details.state` the state read) even when the instance
+  reads POWERED_ON, which a reboot starts from; pause and resume keep the
+  reached-target warning.
 - A table list that shows fewer rows than the total prints a hint on stderr.
 - Internal: the unused `internal/poller` package is removed.
 

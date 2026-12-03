@@ -223,7 +223,7 @@ two disagree, `warning`:
 | Order | Instance | Exit |
 |---|---|---|
 | completed | in the target state | 0 |
-| failed | in the target state | 0, with a warning on stderr and in `warning` |
+| failed | in the target state | 0, with a warning on stderr and in `warning`; for `reboot` 3 (`ORDER_FAILED`, `details.state`), since the machine was already in the target state |
 | failed | not in it | 3, `ORDER_FAILED` |
 | completed | not in it | 3, `INSTANCE_NOT_IN_TARGET_STATE` (`details`: order status, state, target) |
 | either | could not be read | the order's own outcome, with a warning |
