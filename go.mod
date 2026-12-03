@@ -3,7 +3,7 @@ module github.com/emma-community/emma-cli-v3
 go 1.26.0
 
 require (
-	github.com/emma-community/emma-go-sdk-v3 v0.1.1
+	github.com/emma-community/emma-go-sdk-v3 v0.1.2-0.20261203171240-7945f4230a54
 	github.com/google/uuid v1.6.0
 	github.com/spf13/cobra v1.10.2
 	go.yaml.in/yaml/v3 v3.0.6
