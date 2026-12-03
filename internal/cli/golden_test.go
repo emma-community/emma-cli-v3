@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -51,6 +52,7 @@ func commerce(t *testing.T) (*harness, *testutil.Gateway) {
 func golden(t *testing.T, name string, r result) {
 	t.Helper()
 	got := fmt.Sprintf("exit: %d\n--- stdout\n%s--- stderr\n%s", r.code, r.out, r.err)
+	got = strings.ReplaceAll(got, notFoundText(t), "no such file or directory")
 	path := filepath.Join("testdata", "golden", name+".golden")
 	if *update {
 		if err := os.WriteFile(path, []byte(got), 0o600); err != nil {
@@ -65,6 +67,19 @@ func golden(t *testing.T, name string, r result) {
 	if got != string(want) {
 		t.Errorf("%s differs from the golden file (run with -update to accept):\n--- got\n%s\n--- want\n%s", name, got, want)
 	}
+}
+
+// notFoundText is this platform's text for a missing file ("The system cannot
+// find the file specified." on Windows), which the golden files spell the
+// Unix way.
+func notFoundText(t *testing.T) string {
+	t.Helper()
+	_, err := os.Open(filepath.Join(t.TempDir(), "absent")) //nolint:gosec // a path the test made
+	var pe *os.PathError
+	if !errors.As(err, &pe) {
+		t.Fatalf("open of a missing file: %v", err)
+	}
+	return pe.Err.Error()
 }
 
 // goldenCase is one command line, its golden file and its exit code.
