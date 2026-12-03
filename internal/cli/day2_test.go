@@ -887,3 +887,55 @@ func TestDelete_UnknownOutcome(t *testing.T) {
 		}
 	}
 }
+
+// TestDelete_RefusalIsNotUnknown: a delete the API answered (404, 403) was
+// not left in doubt; the report is the refusal's, never "may have been
+// processed".
+func TestDelete_RefusalIsNotUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		kind, route string
+		args        []string
+	}{
+		{"plan", "{scope}/deployment-plans/" + testutil.PlanID, []string{"plan", "delete", testutil.PlanID, "--yes", "-o", "json"}},
+		{"preset", "/v2/presets/" + presetID, []string{"preset", "delete", presetID, "--yes", "-o", "json"}},
+	} {
+		for status, want := range map[int]struct {
+			exit int
+			code string
+		}{404: {exitcode.APIRefusal, "NOT_FOUND"}, 403: {exitcode.Auth, "FORBIDDEN"}} {
+			h, gw := commerce(t)
+			gw.On("DELETE", tc.route, testutil.Reply(status, fmt.Sprintf(`{"code":%q,"message":"refused"}`, want.code)))
+			r := h.run(tc.args...)
+			rep := parseReport(t, r.err)
+			if r.code != want.exit || rep.Code != want.code {
+				t.Errorf("%s %d: exit %d code %s, want %d %s", tc.kind, status, r.code, rep.Code, want.exit, want.code)
+			}
+			if rep.Code == "OUTCOME_UNKNOWN" || strings.Contains(rep.Error, "may have been processed") || rep.Details["planId"] != nil || rep.Details["presetId"] != nil {
+				t.Errorf("%s %d: reported as unknown: %+v", tc.kind, status, rep)
+			}
+		}
+	}
+}
+
+// TestApply_DropFailsWithUnknownDelete: apply saved a plan it cannot order
+// (blocked), then the delete of that plan gets a 503. The refusal of the
+// order still decides the exit code (2); the report says that the delete may
+// have been processed and names the plan.
+func TestApply_DropFailsWithUnknownDelete(t *testing.T) {
+	h, gw := commerce(t)
+	gw.On("POST", "{scope}/deployment-plans", testutil.Reply(201, "plan-blocked.json"))
+	gw.On("DELETE", "{scope}/deployment-plans/"+testutil.BlockedPlanID, unavailable)
+	r := h.run("apply", "-f", netFile, "--yes", "-o", "json")
+	rep := parseReport(t, r.err)
+	if r.code != exitcode.APIRefusal {
+		t.Fatalf("exit %d: %s", r.code, r.err)
+	}
+	for _, want := range []string{"emma plan delete " + testutil.BlockedPlanID, "may have been processed", "emma plan get " + testutil.BlockedPlanID} {
+		if !strings.Contains(rep.Error, want) {
+			t.Errorf("message lacks %q: %s", want, rep.Error)
+		}
+	}
+	if n := len(gw.Requests("DELETE", "{scope}/deployment-plans/"+testutil.BlockedPlanID)); n != 1 {
+		t.Errorf("%d delete calls", n)
+	}
+}
