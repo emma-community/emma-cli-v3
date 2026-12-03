@@ -2,6 +2,8 @@ module github.com/emma-community/emma-cli-v3
 
 go 1.26.0
 
+toolchain go1.26.11
+
 require (
 	github.com/emma-community/emma-go-sdk-v3 v0.1.2-0.20261203171240-7945f4230a54
 	github.com/google/uuid v1.6.0
