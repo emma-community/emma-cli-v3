@@ -442,3 +442,24 @@ func TestPresetFile_FieldNamesCaseSensitive(t *testing.T) {
 		}
 	}
 }
+
+// TestClient_RejectsPlainHTTPBaseURL: the SDK refuses a non-loopback http://
+// base URL (no bearer or secret in clear text); the CLI reports it as a usage
+// error with the reason, from a flag and from the environment, and saves nothing.
+func TestClient_RejectsPlainHTTPBaseURL(t *testing.T) {
+	const plain = "http://api.example.com"
+	h := newHarness(t)
+	r := h.run("auth", "login", "--client-id=x", "--api-url", plain, "--client-secret="+testutil.ClientSecret)
+	if r.code != exitcode.Usage || !strings.Contains(r.err, "must be https") {
+		t.Errorf("login flag: %d %s", r.code, r.err)
+	}
+	if _, err := os.Stat(h.cfgPath); err == nil {
+		t.Error("config written for a plain http:// URL")
+	}
+
+	h = newHarness(t)
+	h.env = map[string]string{"EMMA_API_URL": plain, "EMMA_CLIENT_ID": testutil.ClientID, "EMMA_CLIENT_SECRET": testutil.ClientSecret}
+	if r := h.run("whoami"); r.code != exitcode.Usage || !strings.Contains(r.err, "must be https") {
+		t.Errorf("env: %d %s", r.code, r.err)
+	}
+}
