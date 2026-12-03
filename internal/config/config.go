@@ -117,7 +117,7 @@ func SaveWith(cfg *Config, path string, warn io.Writer) error {
 		return fmt.Errorf("creating config directory: %w", err)
 	}
 	if isDefaultDir(dir) {
-		if err := os.Chmod(dir, 0o700); err != nil {
+		if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // 0700 is the config directory mode
 			return fmt.Errorf("securing config directory: %w", err)
 		}
 	} else if fi, err := os.Stat(dir); err == nil && runtime.GOOS != "windows" && fi.Mode().Perm()&0o022 != 0 {

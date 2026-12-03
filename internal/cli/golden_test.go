@@ -58,7 +58,7 @@ func golden(t *testing.T, name string, r result) {
 		}
 		return
 	}
-	want, err := os.ReadFile(path)
+	want, err := os.ReadFile(path) //nolint:gosec // a fixed testdata path
 	if err != nil {
 		t.Fatalf("%v (run with -update to create it)", err)
 	}

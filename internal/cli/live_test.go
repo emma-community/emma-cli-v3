@@ -33,7 +33,7 @@ func liveEnv(t *testing.T) map[string]string {
 	if err != nil {
 		t.Skip("no home directory")
 	}
-	f, err := os.Open(filepath.Join(home, liveEnvFile))
+	f, err := os.Open(filepath.Join(home, liveEnvFile)) //nolint:gosec // the live env file in the home directory
 	if err != nil {
 		t.Skipf("no ~/%s", liveEnvFile)
 	}

@@ -72,7 +72,7 @@ func TestSave_PermsAndRoundTrip(t *testing.T) {
 		t.Errorf("dir mode %v, want 0700", di.Mode().Perm())
 	}
 	// A file that was too open is tightened on the next save.
-	if err := os.Chmod(path, 0o644); err != nil {
+	if err := os.Chmod(path, 0o644); err != nil { //nolint:gosec // the test widens the file on purpose
 		t.Fatal(err)
 	}
 	if err := Save(cfg, path); err != nil {

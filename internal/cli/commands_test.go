@@ -401,10 +401,10 @@ func TestConfigSaveFailure(t *testing.T) {
 	h := newHarness(t)
 	h.login(gw, "dev")
 	dir := filepath.Dir(h.cfgPath)
-	if err := os.Chmod(dir, 0o500); err != nil {
+	if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // a read-only directory is the point of the test
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // restore the directory the test made read-only
 	for _, args := range [][]string{
 		{"config", "use-context", "dev"}, {"config", "set", "contour", "dev"}, {"auth", "logout", "--yes"},
 		{"auth", "login", "--client-id", testutil.ClientID, "--client-secret", testutil.ClientSecret},

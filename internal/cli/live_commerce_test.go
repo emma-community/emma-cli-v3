@@ -216,7 +216,7 @@ func TestLive_TemplateVMOrderable(t *testing.T) {
 		}
 		t.Logf("%s: template lines: %s", label, strings.Join(keys, ", "))
 		path := filepath.Join(t.TempDir(), "vm.yaml")
-		if err := os.WriteFile(path, []byte(out), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(out), 0o600); err != nil { //nolint:gosec // a path the live test builds itself
 			t.Fatal(err)
 		}
 		args = []string{"plan", "check", "-f", path, "-o", "json"}
