@@ -170,6 +170,9 @@ type Annotated struct {
 	Extra  map[string]any
 	Note   string
 	Placed bool
+	// Code, when set, replaces the code of the report (for example
+	// OUTCOME_UNKNOWN over the HTTP status's code).
+	Code string
 }
 
 // Error returns the message of Err, then Note.
@@ -338,7 +341,8 @@ var names = map[int]string{
 	APIRefusal:         "API_REFUSAL",
 	OrderFailed:        "ORDER_FAILED",
 	Timeout:            "TIMEOUT",
-	Unknown:            "OUTCOME_UNKNOWN",
+	OK:                 "OK",
+	Unknown:            CodeOutcomeUnknown,
 	Auth:               "AUTH",
 	InterruptedSIGINT:  "INTERRUPTED",
 	InterruptedSIGTERM: "INTERRUPTED",
@@ -346,6 +350,8 @@ var names = map[int]string{
 
 // Codes of a [Report] that are not the name of an exit code.
 const (
+	// CodeOutcomeUnknown is exit 5 of a write that may have been processed.
+	CodeOutcomeUnknown = "OUTCOME_UNKNOWN"
 	// CodeNoUsableAnswer is exit 5 without a write: the API gave no usable
 	// answer, nothing was ordered, and retrying is safe.
 	CodeNoUsableAnswer = "NO_USABLE_ANSWER"
@@ -418,6 +424,9 @@ func Describe(err error) Report {
 			break
 		}
 		addDetails(&r, ann.Extra)
+		if ann.Code != "" {
+			r.Code = ann.Code
+		}
 		e = ann.Err
 	}
 	return r

@@ -3,47 +3,41 @@ package exitcode
 import (
 	"os"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-var tableRow = regexp.MustCompile(`(?m)^\s*\|\s*(\d+)\s*\|`)
+// tableRow is a row of an exit-code table: | code | NAME | meaning |.
+var tableRow = regexp.MustCompile(`(?m)^\s*\|\s*(\d+)\s*\|\s*([A-Z_]+)\s*\|`)
 
-func tableCodes(t *testing.T, path string) []int {
+// tableNames returns the code name of each exit code a document's table lists.
+func tableNames(t *testing.T, path string) map[int][]string {
 	t.Helper()
 	b, err := os.ReadFile(path) //nolint:gosec // a fixed path in the repository
 	if err != nil {
 		t.Fatal(err)
 	}
-	var codes []int
+	rows := map[int][]string{}
 	for _, m := range tableRow.FindAllStringSubmatch(string(b), -1) {
 		n, _ := strconv.Atoi(m[1])
-		codes = append(codes, n)
+		rows[n] = append(rows[n], m[2])
 	}
-	sort.Ints(codes)
-	return codes
+	return rows
 }
 
 // TestAgentsDoc_ExitTableMatchesNames (CLI-1 AC5): the exit-code tables of
-// AGENTS.md and README.md list exactly the codes the CLI can exit with.
+// AGENTS.md and README.md list exactly the codes the CLI can exit with, each
+// under the name its error report carries.
 func TestAgentsDoc_ExitTableMatchesNames(t *testing.T) {
-	want := []int{OK}
-	for c := range names {
-		want = append(want, c)
-	}
-	sort.Ints(want)
 	for _, doc := range []string{"../../AGENTS.md", "../../README.md"} {
-		got := tableCodes(t, doc)
-		if len(got) != len(want) {
-			t.Errorf("%s lists exit codes %v, the CLI uses %v", doc, got, want)
-			continue
+		got := tableNames(t, doc)
+		if len(got) != len(names) {
+			t.Errorf("%s lists %d exit codes %v, the CLI uses %d: %v", doc, len(got), got, len(names), names)
 		}
-		for i := range want {
-			if got[i] != want[i] {
-				t.Errorf("%s lists exit codes %v, the CLI uses %v", doc, got, want)
-				break
+		for code, name := range names {
+			if rows := got[code]; len(rows) != 1 || rows[0] != name {
+				t.Errorf("%s: exit %d is listed as %v, the CLI names it %s", doc, code, rows, name)
 			}
 		}
 	}
@@ -59,7 +53,7 @@ func TestAgentsDoc_Exit5Recipes(t *testing.T) {
 	doc := string(b)
 	for _, want := range []string{
 		"--idempotency-key", "--projection-token", "emma plan list", "emma preset list --key",
-		"retryAfterSeconds", "5 s, doubling to 60 s", "ORDER_ACCEPT_STALLED", "NO_USABLE_ANSWER", "INTERRUPTED",
+		"retryAfterSeconds", "may have been processed", "emma plan get", "emma preset get", "5 s, doubling to 60 s", "ORDER_ACCEPT_STALLED", "NO_USABLE_ANSWER", "INTERRUPTED",
 	} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("AGENTS.md lacks %q", want)

@@ -1,0 +1,11 @@
+exit: 5
+--- stdout
+--- stderr
+{
+  "error": "emma: DELETE /external/v2/companies/11111111-1111-4111-8111-111111111111/project-groups/22222222-2222-4222-8222-222222222222/projects/33333333-3333-4333-8333-333333333333/deployment-plans/00000000-0000-4000-8000-000000000029: HTTP 503 UNAVAILABLE: broker unavailable: the delete may have been processed: check with `emma plan get 00000000-0000-4000-8000-000000000029` (404 means it is gone); running `emma plan delete 00000000-0000-4000-8000-000000000029` again is harmless (404 when it is done)",
+  "status": 503,
+  "code": "OUTCOME_UNKNOWN",
+  "details": {
+    "planId": "00000000-0000-4000-8000-000000000029"
+  }
+}

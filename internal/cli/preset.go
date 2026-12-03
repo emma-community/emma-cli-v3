@@ -354,7 +354,7 @@ without a terminal pass --yes. Needs MANAGE.`,
 				return err
 			}
 			if err := c.Presets().Delete(cmd.Context(), id); err != nil {
-				return err
+				return deleteOutcome(err, "preset", id)
 			}
 			return a.render(output.View{
 				Data: PresetDeleted{PresetID: id, Deleted: true},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -141,6 +142,32 @@ func (a *App) placeOrder(ctx context.Context, c *emma.Client, id uuid.UUID, plan
 	}
 }
 
+// waitOpts are the options an order is polled with: the test overrides of
+// a.waitOptions, and the production default grace where none is set.
+func (a *App) waitOpts() emma.WaitOptions {
+	opts := a.waitOptions
+	if opts.AcceptFailedGrace == 0 {
+		opts.AcceptFailedGrace = defaultAcceptGrace
+	}
+	return opts
+}
+
+// deleteOutcome marks the failure of a delete (plan, preset) that may have
+// been processed: a 5xx, a timeout, an unreadable answer. The delete is a
+// write, so the report is OUTCOME_UNKNOWN with the id, not "nothing was
+// written". Other errors, and 429 (refused before it ran), are returned as
+// they are.
+func deleteOutcome(err error, kind string, id uuid.UUID) error {
+	var apiErr *emma.APIError
+	if exitcode.Of(err) != exitcode.Unknown || (errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusTooManyRequests) {
+		return err
+	}
+	return &exitcode.Annotated{Err: err, Placed: true, Code: exitcode.CodeOutcomeUnknown,
+		Extra: map[string]any{kind + "Id": id},
+		Note: fmt.Sprintf("the delete may have been processed: check with `emma %s get %s` (404 means it is gone); "+
+			"running `emma %s delete %s` again is harmless (404 when it is done)", kind, id, kind, id)}
+}
+
 // WaitOrder waits until order id reaches a terminal status or timeout (0:
 // none) passes, and returns its last status read. A failed order is an
 // error matching emma.ErrOrderFailed (exit 3); a timeout one matching
@@ -158,10 +185,7 @@ func (a *App) WaitOrder(ctx context.Context, c *emma.Client, id uuid.UUID, timeo
 	if !a.format.Structured() {
 		_, _ = fmt.Fprintf(a.IO.Err, "Waiting for order %s (%s)…\n", id, limit)
 	}
-	opts := a.waitOptions
-	if opts.AcceptFailedGrace == 0 {
-		opts.AcceptFailedGrace = defaultAcceptGrace
-	}
+	opts := a.waitOpts()
 	st, err := c.Orders().Wait(ctx, id, opts)
 	status := "running"
 	if st != nil {

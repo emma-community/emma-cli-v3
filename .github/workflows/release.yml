@@ -38,6 +38,9 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go mod tidy -diff
+      # A release names the SDK by tag, never by a pseudo-version.
+      - name: SDK is pinned to a tag
+        run: make check-sdk-pin
       - run: make vet test
       # goreleaser's sboms: step runs syft; install it from a pinned action.
       - uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0

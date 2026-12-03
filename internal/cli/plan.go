@@ -264,7 +264,7 @@ Asks first; without a terminal pass --yes.`,
 				return err
 			}
 			if err := c.Plans().Delete(cmd.Context(), id); err != nil {
-				return err
+				return deleteOutcome(err, "plan", id)
 			}
 			return a.render(output.View{
 				Data: Deleted{PlanID: id, Deleted: true},

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -133,11 +134,14 @@ func TestRunWithSignals_ExitByPhase(t *testing.T) {
 		h, gw := commerce(t)
 		got := make(chan chan<- os.Signal, 1)
 		notify := func(c chan<- os.Signal, _ ...os.Signal) { got <- c }
-		stopped := 0
-		stop := func(chan<- os.Signal) { stopped++ }
+		var stopped, stoppedAtCancel atomic.Int32
+		sawCancel := make(chan struct{})
+		stop := func(chan<- os.Signal) { stopped.Add(1) }
 		gw.On("GET", "/v2/products", func(_ http.ResponseWriter, r *http.Request) {
 			(<-got) <- tc.sig
 			<-r.Context().Done()
+			stoppedAtCancel.Store(stopped.Load())
+			close(sawCancel)
 		})
 		var out, errBuf bytes.Buffer
 		streams := &cmdutil.IOStreams{In: strings.NewReader(""), Out: &out, Err: &errBuf, InTTY: func() bool { return false }}
@@ -152,8 +156,15 @@ func TestRunWithSignals_ExitByPhase(t *testing.T) {
 		if !strings.Contains(errBuf.String(), tc.sig.String()) || !strings.Contains(errBuf.String(), "nothing was ordered") {
 			t.Errorf("%v: stderr %s", tc.sig, errBuf.String())
 		}
-		if stopped == 0 {
-			t.Errorf("%v: the signal handler was not given back", tc.sig)
+		// The first signal gives the handler back before it cancels, so that a
+		// second Ctrl-C ends the process at once; the deferred stop is too late.
+		select {
+		case <-sawCancel:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%v: the gateway never saw the request end", tc.sig)
+		}
+		if stoppedAtCancel.Load() == 0 {
+			t.Errorf("%v: the signal handler was not given back when the command was cancelled", tc.sig)
 		}
 	}
 }

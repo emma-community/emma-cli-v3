@@ -88,7 +88,7 @@ func (a *App) dropPlan(c *emma.Client, p *emma.Plan, cause error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := c.Plans().Delete(ctx, p.PlanId); err != nil {
-		return errors.Join(cause, fmt.Errorf("the plan apply saved was not deleted (emma plan delete %s): %w", p.PlanId, err))
+		return errors.Join(cause, fmt.Errorf("the plan apply saved was not deleted (emma plan delete %s): %w", p.PlanId, deleteOutcome(err, "plan", p.PlanId)))
 	}
 	if !a.format.Structured() {
 		_, _ = fmt.Fprintf(a.IO.Err, "Deleted plan %s, which apply had saved.\n", p.PlanId)

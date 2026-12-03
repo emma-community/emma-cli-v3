@@ -829,3 +829,61 @@ func TestInstanceAction_AcceptFailedPastGrace(t *testing.T) {
 		t.Errorf("a recovery within the grace exits %d: %s", r.code, r.err)
 	}
 }
+
+// TestApp_DefaultAcceptGrace (D3): with no override, an order is followed
+// through accept_failed for 3 minutes before it is reported as stalled. Every
+// wait (order wait, --wait, day-2 actions) reads its options here.
+func TestApp_DefaultAcceptGrace(t *testing.T) {
+	if got := (&App{}).waitOpts().AcceptFailedGrace; got != 3*time.Minute {
+		t.Errorf("default accept grace %v, want 3m", got)
+	}
+	a := &App{waitOptions: emma.WaitOptions{AcceptFailedGrace: time.Second, Interval: time.Millisecond}}
+	if got := a.waitOpts(); got.AcceptFailedGrace != time.Second || got.Interval != time.Millisecond {
+		t.Errorf("an override must be kept: %+v", got)
+	}
+}
+
+// TestDelete_UnknownOutcome (F3): a delete is a write. A
+// 503 on it is OUTCOME_UNKNOWN with the id, and the message says how to check.
+func TestDelete_UnknownOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		kind, route, id string
+		args            []string
+	}{
+		{"plan", "{scope}/deployment-plans/" + testutil.PlanID, testutil.PlanID, []string{"plan", "delete", testutil.PlanID, "--yes", "-o", "json"}},
+		{"preset", "/v2/presets/" + presetID, presetID, []string{"preset", "delete", presetID, "--yes", "-o", "json"}},
+	} {
+		h, gw := commerce(t)
+		gw.On("DELETE", tc.route, unavailable)
+		r := h.run(tc.args...)
+		rep := parseReport(t, r.err)
+		if r.code != exitcode.Unknown || rep.Code != "OUTCOME_UNKNOWN" || rep.Details[tc.kind+"Id"] != tc.id {
+			t.Fatalf("%s: exit %d, report %+v", tc.kind, r.code, rep)
+		}
+		for _, want := range []string{"may have been processed", "emma " + tc.kind + " get " + tc.id, "harmless", "404"} {
+			if !strings.Contains(rep.Error, want) {
+				t.Errorf("%s: message lacks %q: %s", tc.kind, want, rep.Error)
+			}
+		}
+		if strings.Contains(rep.Error, "nothing was written") {
+			t.Errorf("%s: a delete may have run: %s", tc.kind, rep.Error)
+		}
+		for _, f := range []string{"table", "json"} {
+			h, gw := commerce(t)
+			gw.On("DELETE", tc.route, unavailable)
+			golden(t, tc.kind+"-delete-unknown."+f, h.run(tc.args[0], tc.args[1], tc.args[2], "--yes", "-o", f))
+		}
+		// 429 was refused before it ran: still "retrying is safe".
+		h, gw = commerce(t)
+		gw.On("DELETE", tc.route, testutil.Reply(429, `{"code":"TOO_MANY_REQUESTS","message":"slow"}`))
+		if r := h.run(tc.args...); r.code != exitcode.Unknown || parseReport(t, r.err).Code == "OUTCOME_UNKNOWN" {
+			t.Errorf("%s 429: exit %d %s", tc.kind, r.code, r.err)
+		}
+		// A refusal stays exit 2.
+		h, gw = commerce(t)
+		gw.On("DELETE", tc.route, testutil.Reply(404, `{"code":"NOT_FOUND","message":"gone"}`))
+		if r := h.run(tc.args...); r.code != exitcode.APIRefusal {
+			t.Errorf("%s 404: exit %d %s", tc.kind, r.code, r.err)
+		}
+	}
+}

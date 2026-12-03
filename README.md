@@ -430,17 +430,17 @@ error code or the CLI's (`USAGE`, `AUTH`, `TIMEOUT`, `OUTCOME_UNKNOWN`,
 
 ## Exit codes
 
-| Code | Meaning |
-|---|---|
-| 0 | success; an order completed |
-| 1 | usage or validation error, a prompt refused without a terminal, or a local failure (config file) |
-| 2 | the API refused the request (4xx other than 401/403) |
-| 3 | an order ended `failed` or `partial_failure`, or a day-2 order completed but the instance is not in its target state |
-| 4 | an order was placed and is not finished: timeout, Ctrl-C / SIGTERM while waiting, or `accept_failed` for more than 3 minutes (`ORDER_ACCEPT_STALLED`); it may still finish, so do not order again |
-| 5 | outcome unknown: an order may or may not have been placed (the error carries the idempotency key; replay with `--idempotency-key`), or the API gave no usable answer (5xx, 429, network, an unreadable body; `NO_USABLE_ANSWER` when nothing was written: retrying is safe) |
-| 6 | authentication or permission: no or wrong credentials, HTTP 401/403 |
-| 130 | Ctrl-C (SIGINT) before anything was written: nothing was ordered (`INTERRUPTED`) |
-| 143 | SIGTERM before anything was written: nothing was ordered (`INTERRUPTED`) |
+| Code | Name | Meaning |
+|---|---|---|
+| 0 | OK | success; an order completed |
+| 1 | USAGE | usage or validation error, a prompt refused without a terminal, or a local failure (config file) |
+| 2 | API_REFUSAL | the API refused the request (4xx other than 401/403) |
+| 3 | ORDER_FAILED | an order ended `failed` or `partial_failure`, or a day-2 order completed but the instance is not in its target state |
+| 4 | TIMEOUT | an order was placed and is not finished: timeout, Ctrl-C / SIGTERM while waiting, or `accept_failed` for more than 3 minutes (`ORDER_ACCEPT_STALLED`); it may still finish, so do not order again |
+| 5 | OUTCOME_UNKNOWN | outcome unknown: an order may or may not have been placed (the error carries the idempotency key; replay with `--idempotency-key`), or the API gave no usable answer (5xx, 429, network, an unreadable body; `NO_USABLE_ANSWER` when nothing was written: retrying is safe); a failed `plan delete` or `preset delete` is `OUTCOME_UNKNOWN` with the id: check with `plan get` or `preset get`, and delete again (404 when it is done) |
+| 6 | AUTH | authentication or permission: no or wrong credentials, HTTP 401/403 |
+| 130 | INTERRUPTED | Ctrl-C (SIGINT) before anything was written: nothing was ordered (`INTERRUPTED`) |
+| 143 | INTERRUPTED | SIGTERM before anything was written: nothing was ordered (`INTERRUPTED`) |
 
 The mapping from SDK errors lives in [`internal/exitcode`](internal/exitcode/exitcode.go).
 A plan that was saved but cannot be ordered exits 2 with code
