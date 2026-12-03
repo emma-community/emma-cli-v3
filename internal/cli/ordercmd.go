@@ -68,11 +68,9 @@ func (a *App) orderListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := a.render(orderListView(pg, pr)); err != nil {
-				return err
-			}
+			err = a.render(orderListView(pg, pr))
 			a.listHint(len(pg.Content), pgPage(pg, pr), pgSize(pg, pr), pgTotal(pg))
-			return nil
+			return err
 		},
 	}
 	f.bind(cmd)

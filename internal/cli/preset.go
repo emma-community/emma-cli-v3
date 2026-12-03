@@ -79,14 +79,12 @@ Preset; -o name the preset ids. Needs READ.`,
 					fmt.Sprint(p.VersionNo), string(p.VersionStatus), scopeText(p)})
 				names = append(names, p.PresetId.String())
 			}
-			if err := a.render(output.View{
+			err = a.render(output.View{
 				Data:    output.NewList(pg.Content, pg.Number, pg.Size, int64(pg.TotalElements)),
 				Headers: []string{"ID", "KEY", "TYPE", "NAME", "VERSION", "STATUS", "SCOPE"}, Rows: rows, Names: names,
-			}); err != nil {
-				return err
-			}
+			})
 			a.listHint(len(pg.Content), pg.Number, pg.Size, int64(pg.TotalElements))
-			return nil
+			return err
 		},
 	}
 	f.bind(cmd)

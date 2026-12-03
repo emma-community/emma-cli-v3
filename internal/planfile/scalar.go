@@ -34,11 +34,10 @@ func plainScalar(text string) any {
 	case "false":
 		return false
 	}
-	if i, err := strconv.ParseInt(text, 10, 64); err == nil && strconv.FormatInt(i, 10) == text {
-		if int64(int(i)) == i {
-			return int(i) // what the YAML library returned, so callers see no change
-		}
-		return i
+	// An int, as the YAML library returned, so callers see no change; a number
+	// beyond the platform's int stays the text typed.
+	if i, err := strconv.ParseInt(text, 10, strconv.IntSize); err == nil && strconv.FormatInt(i, 10) == text {
+		return int(i)
 	}
 	if f, err := strconv.ParseFloat(text, 64); err == nil && !(f == 0 && math.Signbit(f)) {
 		if b, err := json.Marshal(f); err == nil && string(b) == text {
@@ -59,9 +58,6 @@ func ParseValue(s string) (any, error) {
 		var n yaml.Node
 		if err := yaml.Unmarshal([]byte(t), &n); err != nil {
 			return nil, fmt.Errorf("value %q is not a YAML value (quote it to make it a string): %w", s, err)
-		}
-		if len(n.Content) != 1 {
-			return nil, fmt.Errorf("value %q is not a YAML value (quote it to make it a string)", s)
 		}
 		v, err := decodeNode(n.Content[0])
 		if err != nil {
@@ -112,9 +108,6 @@ func ParseDocument(data []byte, what string) (map[string]any, error) {
 // isEmptyDocument reports whether a decoded document has no content: a
 // lone separator or only comments.
 func isEmptyDocument(n *yaml.Node) bool {
-	if n.Kind != yaml.DocumentNode || len(n.Content) == 0 {
-		return true
-	}
 	c := n.Content[0]
 	return c.Kind == yaml.ScalarNode && c.Tag == "!!null" && c.Value == "" && c.Style == 0
 }
@@ -124,9 +117,7 @@ func parseJSON(data []byte, what string) (map[string]any, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var v any
-	if err := dec.Decode(&v); err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
+	_ = dec.Decode(&v) // the caller checked json.Valid
 	if v == nil {
 		return nil, fmt.Errorf("%s: empty", what)
 	}
@@ -150,11 +141,8 @@ func jsonValue(v any) any {
 			t[i] = jsonValue(e)
 		}
 	case json.Number:
-		if i, err := t.Int64(); err == nil {
-			if int64(int(i)) == i {
-				return int(i)
-			}
-			return i
+		if i, err := strconv.ParseInt(t.String(), 10, strconv.IntSize); err == nil {
+			return int(i)
 		}
 		if f, err := t.Float64(); err == nil {
 			return f
@@ -185,10 +173,9 @@ func decodeNode(n *yaml.Node) (any, error) {
 			out = append(out, v)
 		}
 		return out, nil
-	case yaml.MappingNode:
+	default: // a mapping
 		return decodeMapping(n)
 	}
-	return nil, fmt.Errorf("line %d: unsupported YAML node", n.Line)
 }
 
 func decodeMapping(n *yaml.Node) (map[string]any, error) {
@@ -311,7 +298,9 @@ func jsonFields(t reflect.Type) map[string]reflect.Type {
 	out := map[string]reflect.Type{}
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		if !f.IsExported() {
+		// encoding/json promotes the fields of an embedded struct even when
+		// its type is unexported.
+		if !f.IsExported() && (!f.Anonymous || f.Type.Kind() != reflect.Struct) {
 			continue
 		}
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")

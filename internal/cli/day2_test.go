@@ -363,7 +363,7 @@ func TestSignal_SIGTERMDuringSettleExits4(t *testing.T) {
 		default:
 		}
 	})
-	cmd := exec.Command(os.Args[0], "-test.run=^TestSignalHelperProcess$") //nolint:gosec // the test binary itself
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSignalHelperProcess$") //nolint:gosec // the test binary itself
 	cmd.Env = append(os.Environ(), signalHelper+"=instance pause "+testutil.VMID+" --wait", config.EnvConfig+"="+h.cfgPath)
 	for k, v := range h.env {
 		cmd.Env = append(cmd.Env, k+"="+v)
@@ -450,6 +450,42 @@ func TestList_HintsWhenMoreThanShown(t *testing.T) {
 		gw.On("GET", tc.route, withTotal(t, tc.fixture, tc.shown))
 		if r := h.run(tc.args...); strings.Contains(r.err, "Showing") {
 			t.Errorf("%v: complete list hinted: %q", tc.args, r.err)
+		}
+	}
+}
+
+// TestOrderList_PagingFallsBackToTheRequest: a reply without the server's
+// paging is still listed, paged by what was asked for.
+func TestOrderList_PagingFallsBackToTheRequest(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal(testutil.Fixture("orders.json"), &doc); err != nil {
+		t.Fatal(err)
+	}
+	content, _ := doc["content"].([]any)
+	if len(content) == 0 {
+		t.Fatal("fixture has no orders")
+	}
+	for _, tc := range []struct {
+		name string
+		page map[string]any
+		want string // "" = no hint
+	}{
+		{"no paging at all", nil, ""},
+		{"only the total", map[string]any{"totalElements": 500}, fmt.Sprintf("Showing %d of 500 (page 0)", len(content))},
+	} {
+		reply := map[string]any{"content": content}
+		if tc.page != nil {
+			reply["page"] = tc.page
+		}
+		body, _ := json.Marshal(reply)
+		h, gw := commerce(t)
+		gw.On("GET", "{scope}/orders", testutil.Reply(200, string(body)))
+		r := h.run("order", "list", "--size", "5")
+		if r.code != 0 || !strings.Contains(r.out, content[0].(map[string]any)["orderId"].(string)) {
+			t.Errorf("%s: exit %d, stdout %q", tc.name, r.code, r.out)
+		}
+		if tc.want == "" && strings.Contains(r.err, "Showing") || tc.want != "" && !strings.Contains(r.err, tc.want) {
+			t.Errorf("%s: stderr %q, want %q", tc.name, r.err, tc.want)
 		}
 	}
 }

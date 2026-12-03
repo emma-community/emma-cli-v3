@@ -216,11 +216,9 @@ func (a *App) planListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := a.render(planListView(pg)); err != nil {
-				return err
-			}
+			err = a.render(planListView(pg))
 			a.listHint(len(pg.Content), pg.Number, pg.Size, int64(pg.TotalElements))
-			return nil
+			return err
 		},
 	}
 	pf.bind(cmd)

@@ -75,14 +75,12 @@ func (a *App) productListCmd() *cobra.Command {
 				rows = append(rows, []string{p.ProductKey, p.Name, scopes(p.ScopeLevels)})
 				names = append(names, p.ProductKey)
 			}
-			if err := a.render(output.View{
+			err = a.render(output.View{
 				Data:    output.NewList(pg.Content, pg.Number, pg.Size, int64(pg.TotalElements)),
 				Headers: []string{"KEY", "NAME", "SCOPES"}, Rows: rows, Names: names,
-			}); err != nil {
-				return err
-			}
+			})
 			a.listHint(len(pg.Content), pg.Number, pg.Size, int64(pg.TotalElements))
-			return nil
+			return err
 		},
 	}
 	pf.bind(cmd)

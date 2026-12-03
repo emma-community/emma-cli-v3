@@ -77,11 +77,9 @@ instances, not groups. -o name prints the instance ids. Needs READ.`,
 			if err != nil {
 				return err
 			}
-			if err := a.render(instanceListView(pg)); err != nil {
-				return err
-			}
+			err = a.render(instanceListView(pg))
 			a.listHint(len(pg.Content), pg.Number, pg.Size, int64(pg.TotalElements))
-			return nil
+			return err
 		},
 	}
 	f.bind(cmd)
