@@ -11,10 +11,13 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	emma "github.com/emma-community/emma-go-sdk-v3"
 	"github.com/emma-community/emma-go-sdk-v3/gen/broker"
@@ -524,5 +527,305 @@ func TestInstanceReboot_CompletedKeepsExit0(t *testing.T) {
 	gw.On("GET", "{scope}/product-instances/"+testutil.VMID, vmReads("instance-vm-on.json", "instance-vm-on.json"))
 	if r := h.run("instance", "reboot", testutil.VMID, "--wait", "-o", "json"); r.code != 0 {
 		t.Errorf("exit %d: %s", r.code, r.err)
+	}
+}
+
+// keyLog records the Idempotency-Key header of the requests it serves.
+type keyLog struct {
+	mu   sync.Mutex
+	keys []string
+}
+
+func (k *keyLog) wrap(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		k.mu.Lock()
+		k.keys = append(k.keys, r.Header.Get("Idempotency-Key"))
+		k.mu.Unlock()
+		h(w, r)
+	}
+}
+
+func (k *keyLog) all() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return append([]string(nil), k.keys...)
+}
+
+// errReport is the part of the -o json error document these tests read.
+type errReport struct {
+	Error   string         `json:"error"`
+	Status  *int           `json:"status"`
+	Code    string         `json:"code"`
+	Details map[string]any `json:"details"`
+}
+
+func parseReport(t *testing.T, stderr string) errReport {
+	t.Helper()
+	var rep errReport
+	if err := json.Unmarshal([]byte(stderr), &rep); err != nil {
+		t.Fatalf("stderr is not an error document: %v\n%s", err, stderr)
+	}
+	return rep
+}
+
+const replayKey = "00000000-0000-4000-8000-00000000abcd"
+
+var unavailable = testutil.Reply(503, `{"code":"UNAVAILABLE","message":"broker unavailable"}`)
+
+// TestApply_Unknown_HasPlanIDAndToken (CLI-4 AC1): an order of unknown
+// outcome reports what a replay needs: the plan, its token and the key.
+func TestApply_Unknown_HasPlanIDAndToken(t *testing.T) {
+	for _, args := range [][]string{
+		{"apply", "-f", netFile, "--yes", "-o", "json"},
+		{"plan", "order", testutil.PlanID, "--yes", "--projection-token", "fixture-token-v1", "-o", "json"},
+	} {
+		h, gw := commerce(t)
+		gw.On("POST", "{scope}/orders", unavailable)
+		r := h.run(args...)
+		if r.code != exitcode.Unknown {
+			t.Fatalf("%v: exit %d, want 5: %s", args, r.code, r.err)
+		}
+		rep := parseReport(t, r.err)
+		if rep.Details["planId"] != testutil.PlanID || rep.Details["projectionToken"] != "fixture-token-v1" || rep.Details["idempotencyKey"] == nil {
+			t.Errorf("%v: details %v", args, rep.Details)
+		}
+		for _, want := range []string{"plan order " + testutil.PlanID, "--idempotency-key " + rep.Details["idempotencyKey"].(string), "--projection-token fixture-token-v1"} {
+			if !strings.Contains(rep.Error, want) {
+				t.Errorf("%v: the replay command lacks %q: %s", args, want, rep.Error)
+			}
+		}
+	}
+}
+
+// TestPlanOrder_ReplayAfterConsumedPlan (CLI-4 AC2): the replay sends the
+// reported key and token, and never reads the plan, which the first order
+// may have consumed.
+func TestPlanOrder_ReplayAfterConsumedPlan(t *testing.T) {
+	h, gw := commerce(t)
+	var keys keyLog
+	gw.On("POST", "{scope}/orders", keys.wrap(testutil.Reply(201, "order-accepted.json")))
+	gw.On("GET", "{scope}/deployment-plans/"+testutil.PlanID, testutil.Reply(404, "plan-gone.json"))
+	r := h.run("plan", "order", testutil.PlanID, "--idempotency-key", replayKey, "--projection-token", "fixture-token-v1", "--yes", "-o", "json")
+	if r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.err)
+	}
+	if got := keys.all(); len(got) != 1 || got[0] != replayKey {
+		t.Errorf("Idempotency-Key %v, want [%s]", got, replayKey)
+	}
+	if n := len(gw.Requests("GET", "{scope}/deployment-plans/"+testutil.PlanID)); n != 0 {
+		t.Errorf("the replay read the plan %d times", n)
+	}
+	reqs := gw.Requests("POST", "{scope}/orders")
+	if len(reqs) != 1 || !strings.Contains(reqs[0].Body, "fixture-token-v1") || !strings.Contains(reqs[0].Body, testutil.PlanID) {
+		t.Errorf("order body %v", reqs)
+	}
+	if !strings.Contains(r.out, testutil.OrderID) {
+		t.Errorf("stdout lacks the order: %s", r.out)
+	}
+	// Without the flag every order gets a key of its own.
+	h, gw = commerce(t)
+	keys = keyLog{}
+	gw.On("POST", "{scope}/orders", keys.wrap(testutil.Reply(201, "order-accepted.json")))
+	if r := h.run("plan", "order", testutil.PlanID, "--yes"); r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.err)
+	}
+	if got := keys.all(); len(got) != 1 || got[0] == "" || got[0] == replayKey {
+		t.Errorf("minted key %v", got)
+	}
+}
+
+// TestPlanOrder_KeyReuseConflict: a key already used for another request is
+// a refusal the user must see, once.
+func TestPlanOrder_KeyReuseConflict(t *testing.T) {
+	h, gw := commerce(t)
+	gw.On("POST", "{scope}/orders", testutil.Reply(409, `{"code":"CONFLICT","message":"key used","details":{"reason":"ERR_IDEMPOTENCY_CONFLICT"}}`))
+	r := h.run("plan", "order", testutil.PlanID, "--idempotency-key", replayKey, "--projection-token", "t", "--yes", "-o", "json")
+	rep := parseReport(t, r.err)
+	if r.code != exitcode.APIRefusal || rep.Code != "CONFLICT" {
+		t.Errorf("exit %d, report %+v", r.code, rep)
+	}
+	if n := len(gw.Requests("POST", "{scope}/orders")); n != 1 {
+		t.Errorf("%d orders sent", n)
+	}
+}
+
+// TestPlanOrder_UserKeyNoReconfirm (CLI-4 AC3): a changed plan under a key
+// the user chose is never re-asked and re-sent under that key.
+func TestPlanOrder_UserKeyNoReconfirm(t *testing.T) {
+	h, gw := commerce(t)
+	h.tty, h.stdin = true, "y\ny\ny\n"
+	var keys keyLog
+	gw.On("POST", "{scope}/orders", keys.wrap(testutil.PlanChanged("plan-changed.json")))
+	r := h.run("plan", "order", testutil.PlanID, "--idempotency-key", replayKey, "--projection-token", "t")
+	if r.code != exitcode.APIRefusal || !strings.Contains(r.err, "the plan changed; order again with a new key") {
+		t.Fatalf("exit %d: %s", r.code, r.err)
+	}
+	if got := keys.all(); len(got) != 1 || got[0] != replayKey {
+		t.Errorf("keys %v: one order under the user's key only", got)
+	}
+	if strings.Contains(r.err, "Order the changed plan") {
+		t.Errorf("a changed plan was asked about under a user key: %s", r.err)
+	}
+}
+
+// TestKeyFlag_RejectsNonUUID: a bad key is a usage error before any call.
+func TestKeyFlag_RejectsNonUUID(t *testing.T) {
+	for _, bad := range []string{"nope", "00000000-0000-0000-0000-000000000000", "123"} {
+		h, gw := commerce(t)
+		for _, args := range [][]string{
+			{"plan", "order", testutil.PlanID, "--idempotency-key", bad, "--yes"},
+			{"instance", "pause", testutil.VMID, "--idempotency-key", bad, "--yes"},
+		} {
+			r := h.run(args...)
+			if r.code != exitcode.Usage || !strings.Contains(r.err, "is not a UUID") {
+				t.Errorf("%v: exit %d: %s", args, r.code, r.err)
+			}
+		}
+		if n := len(gw.Requests("POST", "{scope}/orders")) + len(gw.Requests("GET", "{scope}/deployment-plans/"+testutil.PlanID)) +
+			len(gw.Requests("GET", "{scope}/product-instances/"+testutil.VMID)); n != 0 {
+			t.Errorf("%q: %d calls before the key was checked", bad, n)
+		}
+	}
+}
+
+// TestInstanceAction_KeyFlag: the key of an instance action is the user's.
+func TestInstanceAction_KeyFlag(t *testing.T) {
+	h, gw := commerce(t)
+	var keys keyLog
+	gw.On("POST", "{scope}/orders", keys.wrap(testutil.Reply(201, "order-operate-accepted.json")))
+	if r := h.run("instance", "reboot", testutil.VMID, "--idempotency-key", replayKey, "--yes"); r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.err)
+	}
+	if r := h.run("instance", "reboot", testutil.VMID, "--yes"); r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.err)
+	}
+	got := keys.all()
+	if len(got) != 2 || got[0] != replayKey || got[1] == "" || got[1] == replayKey {
+		t.Errorf("keys %v", got)
+	}
+}
+
+// TestInstanceDelete_GoneWithUserKey (CLI-4 AC4): a delete replayed under a
+// key finds the instance gone; that is not "nothing was ordered".
+func TestInstanceDelete_GoneWithUserKey(t *testing.T) {
+	h, gw := commerce(t)
+	gw.On("GET", "{scope}/product-instances/"+testutil.VMID, testutil.Reply(404, "instance-gone.json"))
+	r := h.run("instance", "delete", testutil.VMID, "--yes", "--idempotency-key", replayKey, "-o", "json")
+	rep := parseReport(t, r.err)
+	if r.code != exitcode.APIRefusal || rep.Details["idempotencyKey"] != replayKey ||
+		!strings.Contains(rep.Error, "possibly deleted by the earlier order under key "+replayKey) {
+		t.Errorf("exit %d, report %+v", r.code, rep)
+	}
+	if n := len(gw.Requests("POST", "{scope}/orders")); n != 0 {
+		t.Errorf("%d orders sent for a gone instance", n)
+	}
+	// Without a key it is what it was: nothing was ordered.
+	r = h.run("instance", "delete", testutil.VMID, "--yes", "-o", "json")
+	rep = parseReport(t, r.err)
+	if r.code != exitcode.APIRefusal || !strings.Contains(rep.Error, "nothing was ordered") || strings.Contains(rep.Error, "possibly deleted") {
+		t.Errorf("exit %d, report %+v", r.code, rep)
+	}
+}
+
+// TestPlanCreate_InProgressExits5WithKey: a plan create that could not be
+// settled (the plan's hold outlasted the replay) says the plan may exist.
+func TestPlanCreate_InProgressExits5WithKey(t *testing.T) {
+	h, gw := commerce(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	busy := func(w http.ResponseWriter, r *http.Request) {
+		testutil.Reply(409, `{"code":"CONFLICT","message":"hold","details":{"reason":"ERR_PLAN_IN_PROGRESS"}}`)(w, r)
+		cancel() // the SDK would now wait 5 s: the user gives up instead
+	}
+	gw.On("POST", "{scope}/deployment-plans", testutil.Sequence(unavailable, busy))
+	r := h.runCtx(ctx, "plan", "create", "-f", netFile, "-o", "json")
+	if r.code != exitcode.Unknown {
+		t.Fatalf("exit %d, want 5: %s", r.code, r.err)
+	}
+	rep := parseReport(t, r.err)
+	if rep.Details["idempotencyKey"] == nil || !strings.Contains(rep.Error, "emma plan list") {
+		t.Errorf("report %+v", rep)
+	}
+}
+
+// presetFixture is the preset create answers, as a list page with one
+// preset created now.
+func presetListOf(t *testing.T, created time.Time) http.HandlerFunc {
+	t.Helper()
+	var p map[string]any
+	if err := json.Unmarshal(testutil.Fixture("preset-created.json"), &p); err != nil {
+		t.Fatal(err)
+	}
+	p["createdAt"] = created.UTC().Format(time.RFC3339Nano)
+	body, _ := json.Marshal(map[string]any{"content": []any{p}, "first": true, "last": true, "number": 0, "numberOfElements": 1,
+		"size": 20, "totalElements": 1, "totalPages": 1})
+	return testutil.Reply(200, string(body))
+}
+
+var keyExists = testutil.Reply(409, `{"code":"CONFLICT","message":"exists","details":{"reason":"ERR_PRESET_KEY_EXISTS"}}`)
+
+// TestPresetCreate_ReplayRecoveredExits0: the first create got no answer,
+// the replay meets the key it created: the SDK finds the preset and the CLI
+// succeeds.
+func TestPresetCreate_ReplayRecoveredExits0(t *testing.T) {
+	h, gw := commerce(t)
+	gw.On("POST", "/v2/presets", testutil.Sequence(unavailable, keyExists))
+	gw.On("GET", "/v2/presets", presetListOf(t, time.Now()))
+	r := h.run("preset", "create", "-f", "testdata/presets/network.yaml", "-o", "name")
+	if r.code != 0 || r.out != testutil.CreatedPresetID+"\n" {
+		t.Fatalf("exit %d, stdout %q: %s", r.code, r.out, r.err)
+	}
+}
+
+// TestPresetCreate_LookupFailsExits5WithPresetKey (CLI-4 AC5): when the
+// lookup after the key conflict fails too, the error names the presetKey to
+// look for.
+func TestPresetCreate_LookupFailsExits5WithPresetKey(t *testing.T) {
+	h, gw := commerce(t)
+	gw.On("POST", "/v2/presets", testutil.Sequence(unavailable, keyExists))
+	gw.On("GET", "/v2/presets", testutil.Reply(500, `{"code":"INTERNAL","message":"down"}`))
+	r := h.run("preset", "create", "-f", "testdata/presets/network.yaml", "-o", "json")
+	if r.code != exitcode.Unknown {
+		t.Fatalf("exit %d, want 5: %s", r.code, r.err)
+	}
+	rep := parseReport(t, r.err)
+	if rep.Details["presetKey"] != "cli-preset" || rep.Details["idempotencyKey"] == nil || !strings.Contains(rep.Error, "emma preset list --key cli-preset") {
+		t.Errorf("report %+v", rep)
+	}
+}
+
+// TestInstanceAction_AcceptFailedPastGrace (CLI-2 AC4, D3): an order stuck
+// in accept_failed past the grace exits 4 with its own code; the instance is
+// not judged, and a recovery within the grace is followed.
+func TestInstanceAction_AcceptFailedPastGrace(t *testing.T) {
+	stuck := testutil.Reply(200, `{"orderId":"`+testutil.OperateOrderID+`","status":"accept_failed"}`)
+	h, gw := commerce(t)
+	h.configure = func(a *App) {
+		a.mintID = func() uuid.UUID { return uuid.MustParse("00000000-0000-4000-8000-0000000e0001") }
+		a.waitOptions = emma.WaitOptions{Interval: 2 * time.Millisecond, MaxInterval: 2 * time.Millisecond, AcceptFailedGrace: 30 * time.Millisecond}
+		a.settleWindow = 40 * time.Millisecond
+	}
+	gw.On("GET", "{scope}/orders/"+testutil.OperateOrderID, stuck)
+	r := h.run("instance", "reboot", testutil.VMID, "--yes", "--wait", "-o", "json")
+	rep := parseReport(t, r.err)
+	if r.code != exitcode.Timeout || rep.Code != "ORDER_ACCEPT_STALLED" || rep.Details["orderId"] != testutil.OperateOrderID || rep.Details["status"] != "accept_failed" {
+		t.Fatalf("exit %d, report %+v", r.code, rep)
+	}
+	if !strings.Contains(rep.Error, "do not order again") || !strings.Contains(rep.Error, "emma order get "+testutil.OperateOrderID) {
+		t.Errorf("message %s", rep.Error)
+	}
+	if strings.Contains(r.err, "INSTANCE_NOT_IN_TARGET_STATE") {
+		t.Errorf("a stalled order is no state verdict: %s", r.err)
+	}
+	// accept_failed that recovers within the grace is followed to its end.
+	h, gw = commerce(t)
+	h.configure = func(a *App) {
+		a.waitOptions = emma.WaitOptions{Interval: 2 * time.Millisecond, MaxInterval: 2 * time.Millisecond, AcceptFailedGrace: time.Minute}
+		a.settleWindow = 40 * time.Millisecond
+	}
+	gw.On("GET", "{scope}/orders/"+testutil.OperateOrderID, testutil.Sequence(stuck, stuck, testutil.Reply(200, "order-operate-completed.json")))
+	gw.On("GET", "{scope}/product-instances/"+testutil.VMID, testutil.Reply(200, "instance-vm-on.json"))
+	if r := h.run("instance", "reboot", testutil.VMID, "--yes", "--wait"); r.code != 0 {
+		t.Errorf("a recovery within the grace exits %d: %s", r.code, r.err)
 	}
 }
