@@ -414,3 +414,31 @@ func TestConfigSaveFailure(t *testing.T) {
 		}
 	}
 }
+
+// TestPresetFile_RejectsMultiDocument (C18): a second document in a preset
+// file is an error naming it; nothing is sent.
+func TestPresetFile_RejectsMultiDocument(t *testing.T) {
+	h, gw := commerce(t)
+	r := h.run("preset", "create", "-f", "testdata/presets/multi-document.yaml")
+	if r.code != exitcode.Usage || !strings.Contains(r.err, "more than one document") {
+		t.Errorf("exit %d: %s", r.code, r.err)
+	}
+	if n := len(gw.Requests("POST", "/v2/presets")); n != 0 {
+		t.Errorf("%d presets sent", n)
+	}
+}
+
+// TestPresetFile_FieldNamesCaseSensitive (C20): a field that differs from a
+// known one only in case is refused, at the top and nested.
+func TestPresetFile_FieldNamesCaseSensitive(t *testing.T) {
+	for file, key := range map[string]string{"case-name.yaml": "Name", "case-nested.yaml": "ProductKey"} {
+		h, gw := commerce(t)
+		r := h.run("preset", "create", "-f", "testdata/presets/"+file)
+		if r.code != exitcode.Usage || !strings.Contains(r.err, key) || !strings.Contains(r.err, "case") {
+			t.Errorf("%s: exit %d: %s", file, r.code, r.err)
+		}
+		if n := len(gw.Requests("POST", "/v2/presets")); n != 0 {
+			t.Errorf("%s: %d presets sent", file, n)
+		}
+	}
+}

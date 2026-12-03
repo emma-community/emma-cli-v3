@@ -22,6 +22,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -95,7 +96,12 @@ func Load(path string) (*Config, error) {
 
 // Save writes cfg to path atomically with mode 0600, creating its directory
 // with mode 0700 when it does not exist.
-func Save(cfg *Config, path string) error {
+func Save(cfg *Config, path string) error { return SaveWith(cfg, path, os.Stderr) }
+
+// SaveWith is Save, writing its warnings (a config directory that others can
+// write to) to warn.
+func SaveWith(cfg *Config, path string, warn io.Writer) error {
+	_ = warn
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("creating config directory: %w", err)

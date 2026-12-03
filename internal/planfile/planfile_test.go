@@ -117,6 +117,85 @@ func TestSet(t *testing.T) {
 }
 
 // TestSet_Selectors addresses lines by productKey and all lines with [*].
+// TestSet_KeepsStrings: a value that YAML would coerce stays what the user
+// typed (CLI-3, C17; ported from the review's date, hash and colon tests).
+func TestSet_KeepsStrings(t *testing.T) {
+	for _, tc := range []struct{ expr, want string }{
+		{"name=2024-01-01", `"2024-01-01"`},
+		{"name=#prod", `"#prod"`},
+		{"name=note: urgent", `"note: urgent"`},
+		{"name=1.10", `"1.10"`},
+		{"name=007", `"007"`},
+		{"name=4096", "4096"},
+	} {
+		doc := mustParse(t, "name: x\nproducts:\n  - productKey: n\n")
+		if err := Set(doc, tc.expr); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := json.Marshal(doc["name"]); string(got) != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.expr, got, tc.want)
+		}
+	}
+}
+
+// TestPlanfile_RejectsMultiDocument: a second YAML document is an error that
+// names it, not silently ignored (C18).
+func TestPlanfile_RejectsMultiDocument(t *testing.T) {
+	_, err := Parse([]byte("name: p\nproducts:\n  - productKey: n\n---\nname: other\n"))
+	if err == nil || !strings.Contains(err.Error(), "second document") || !strings.Contains(err.Error(), "line 5") {
+		t.Errorf("err %v", err)
+	}
+	if _, err := ParseDocument([]byte("a: 1\n---\nb: 2\n"), "preset file"); err == nil || !strings.Contains(err.Error(), "preset file: more than one document") {
+		t.Errorf("preset: %v", err)
+	}
+	// [guard] a lone separator or comment after the document is not a document.
+	for _, ok := range []string{"a: 1\n---\n", "---\na: 1\n", "a: 1\n...\n", "a: 1\n# end\n"} {
+		if _, err := Parse([]byte(ok)); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+}
+
+// TestPlanfile_RejectsNullEphemeralAndEmptyOperation: required fields that
+// are present but null or empty are an error naming the field path (C19).
+func TestPlanfile_RejectsNullEphemeralAndEmptyOperation(t *testing.T) {
+	for in, want := range map[string]string{
+		"name: p\nproducts:\n  - productKey: n\n    ephemeralId: null\n":                    "products[0].ephemeralId",
+		"name: p\nproducts:\n  - productKey: n\n    ephemeralId: ''\n":                      "products[0].ephemeralId",
+		"name: p\nproducts:\n  - productKey: n\n    operationType: ''\n":                    "products[0].operationType",
+		"name: p\nproducts:\n  - productKey: n\n    operationType: null\n":                  "products[0].operationType",
+		"name: p\nproducts:\n  - productKey: a\n  - productKey: n\n    operationType: ''\n": "products[1].operationType",
+		"name: p\nproducts:\n  - productKey: null\n":                                        "products[0].productKey",
+		"name: null\nproducts:\n  - productKey: n\n":                                        "name",
+	} {
+		_, err := Request(mustParse(t, in), mint)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err %v, want %q", in, err, want)
+		}
+	}
+}
+
+// TestPlanfile_FieldNamesCaseSensitive: a key that equals a known field only
+// ignoring case is refused, not matched by encoding/json (C20).
+func TestPlanfile_FieldNamesCaseSensitive(t *testing.T) {
+	for in, want := range map[string]string{
+		"name: p\nproducts:\n  - productKey: n\n    EphemeralId: 00000000-0000-4000-8000-0000000000bb\n": `"EphemeralId"`,
+		"name: p\nProducts:\n  - productKey: n\n":                                                        `"Products"`,
+		"Name: p\nproducts:\n  - productKey: n\n":                                                        `"Name"`,
+		"name: p\nproducts:\n  - productkey: n\n":                                                        `"productkey"`,
+	} {
+		_, err := Request(mustParse(t, in), mint)
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "case") {
+			t.Errorf("%q: err %v, want %s", in, err, want)
+		}
+	}
+	// [guard] attribute names are data, not fields: any case is kept.
+	req, err := Request(mustParse(t, "name: p\nproducts:\n  - productKey: n\n    attributes: {CpuCount: 2}\n"), mint)
+	if err != nil || (*req.Products[0].Attributes)[0].AttributeKey != "CpuCount" {
+		t.Errorf("%+v %v", req, err)
+	}
+}
+
 func TestSet_Selectors(t *testing.T) {
 	const file = `name: x
 products:

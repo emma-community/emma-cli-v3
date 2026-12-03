@@ -227,3 +227,86 @@ func TestRedacted(t *testing.T) {
 		t.Error("original changed")
 	}
 }
+
+// useHome points the default config directory at a temp home.
+func useHome(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits only")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	return home
+}
+
+func mode(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Mode().Perm()
+}
+
+// TestConfig_TightensDefaultDir (C21, ported from
+// TestReview_ConfigTightensExistingWidePerms): saving into the default
+// directory tightens an existing wide directory and file.
+func TestConfig_TightensDefaultDir(t *testing.T) {
+	home := useHome(t)
+	dir := filepath.Join(home, ".emma", "v3")
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // the wide mode is the test's input
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // as above
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("contexts: []\n"), 0o644); err != nil { //nolint:gosec // as above
+		t.Fatal(err)
+	}
+	var warn strings.Builder
+	if err := SaveWith(&Config{}, Path("", env(nil)), &warn); err != nil {
+		t.Fatal(err)
+	}
+	if got := mode(t, dir); got != 0o700 {
+		t.Errorf("dir mode %o, want 700", got)
+	}
+	if got := mode(t, path); got != 0o600 {
+		t.Errorf("file mode %o, want 600", got)
+	}
+	if warn.Len() != 0 {
+		t.Errorf("warning: %s", warn.String())
+	}
+}
+
+// TestConfig_LeavesCustomParentAlone (C21): the parent of a user-given path
+// is never chmodded; a group/other-writable one is warned about.
+func TestConfig_LeavesCustomParentAlone(t *testing.T) {
+	useHome(t)
+	for _, tc := range []struct {
+		mode     os.FileMode
+		wantWarn bool
+	}{{0o755, false}, {0o775, true}} {
+		dir := filepath.Join(t.TempDir(), "shared")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, tc.mode); err != nil { //nolint:gosec // the wide mode is the test's input
+			t.Fatal(err)
+		}
+		var warn strings.Builder
+		path := filepath.Join(dir, "config.yaml")
+		if err := SaveWith(&Config{}, path, &warn); err != nil {
+			t.Fatal(err)
+		}
+		if got := mode(t, dir); got != tc.mode {
+			t.Errorf("custom parent mode %o, want %o (never chmodded)", got, tc.mode)
+		}
+		if got := mode(t, path); got != 0o600 {
+			t.Errorf("file mode %o, want 600", got)
+		}
+		if got := strings.Contains(warn.String(), "writable"); got != tc.wantWarn {
+			t.Errorf("mode %o: warning %q, want warning %v", tc.mode, warn.String(), tc.wantWarn)
+		}
+	}
+}
