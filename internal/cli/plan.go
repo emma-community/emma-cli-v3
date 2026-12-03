@@ -56,7 +56,7 @@ func (a *App) load(f fileFlags) (emma.PlanCheckRequest, error) {
 	if f.file == "-" {
 		r = a.IO.In
 	} else {
-		fh, err := os.Open(f.file)
+		fh, err := os.Open(f.file) //nolint:gosec // the user names the file to read
 		if err != nil {
 			return emma.PlanCheckRequest{}, exitcode.Usagef("--file: %v", err)
 		}

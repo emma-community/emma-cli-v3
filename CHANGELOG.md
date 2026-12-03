@@ -7,6 +7,31 @@ exit codes are a contract from the first release.
 
 ## Unreleased
 
+Behaviour changes:
+
+- One scalar rule for `--set` and unquoted values in plan and preset files: a
+  plain value is a number only if it reads back as the same text, so `007`,
+  `1.10`, `0644`, `1e3` and `+5` stay strings; `true`/`false` are booleans
+  and `null` is null. A file that is valid JSON is read as JSON.
+- Plan and preset files: a second YAML document, a null or empty
+  `ephemeralId` or `operationType`, and field names that differ only in case
+  are refused (exit 1).
+- A day-2 command (`instance pause` and the like) retries a failed instance
+  read inside the settle window, and Ctrl-C while settling exits 4 with the
+  order id and "do not order again".
+- The default config directory is tightened to 0700 when it is wider; a
+  directory chosen with `--config` only gets a warning when others can write
+  it.
+- A table list that shows fewer rows than the total prints a hint on stderr.
+- Internal: the unused `internal/poller` package is removed.
+
+Additions:
+
+- SIGTERM is handled like Ctrl-C (exit 4 while waiting).
+- CI: tests on Linux, macOS and Windows, a 90% coverage gate, actionlint,
+  govulncheck, pinned actions, Dependabot, and an SPDX SBOM per release
+  archive; gosec is enabled.
+
 - `emma product template` prints the whole topology of a product: after the
   product's line, a line for every product the platform says it needs (the
   members created with it and its closed prerequisite chain, from the

@@ -45,6 +45,15 @@ archives:
       - README.md
       - CHANGELOG.md
 
+# An SPDX JSON SBOM per archive, made by syft (installed by release.yml).
+sboms:
+  - id: archives
+    artifacts: archive
+    documents:
+      - "${artifact}.sbom.spdx.json"
+    cmd: syft
+    args: ["${artifact}", "--output", "spdx-json=${document}"]
+
 checksum:
   name_template: checksums.txt
   algorithm: sha256

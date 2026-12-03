@@ -8,9 +8,11 @@ LDFLAGS = -X github.com/emma-community/emma-cli-v3/internal/buildinfo.version=$(
 # gateway are left out of the coverage gate.
 COVER_PKGS = $(shell $(GO) list ./internal/... | grep -v '/testutil')
 
-.PHONY: all build emma vet test live cover lint tidy-check snapshot release-check
+COVER_MIN = 90.0
 
-all: build vet lint test
+.PHONY: all build emma vet test live cover lint tidy-check snapshot release-check vuln actionlint check-pins
+
+all: build vet lint test cover check-pins
 
 build:
 	$(GO) build ./...
@@ -33,6 +35,7 @@ live:
 cover:
 	$(GO) test -race -covermode=atomic -coverprofile=coverage.out $(COVER_PKGS)
 	$(GO) tool cover -func=coverage.out | tail -1
+	@$(GO) tool cover -func=coverage.out | awk -v min=$(COVER_MIN) '/^total:/ { sub("%","",$$3); if ($$3+0 < min) { printf "coverage %s%% is below %s%%\n", $$3, min; exit 1 } }'
 
 lint:
 	golangci-lint run ./...
@@ -48,3 +51,16 @@ release-check:
 # Every release target into dist/, archives and checksums, nothing published.
 snapshot:
 	goreleaser release --snapshot --clean
+
+# Known vulnerabilities in the dependencies and the standard library.
+vuln:
+	$(GO) run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+
+# Lints .github/workflows.
+actionlint:
+	$(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+
+# Every "uses:" of a workflow names a 40-character commit SHA.
+check-pins:
+	@bad=$$(grep -HnE '^[[:space:]-]*uses:' .github/workflows/*.yml | grep -vE 'uses:[[:space:]]+[^@[:space:]]+@[0-9a-f]{40}([[:space:]]|$$)' || true); \
+	if [ -n "$$bad" ]; then echo "unpinned actions:"; echo "$$bad"; exit 1; fi

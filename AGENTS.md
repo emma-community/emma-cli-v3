@@ -13,7 +13,7 @@ Rules for scripts and AI agents that run the `emma` CLI.
   | 1 | fix the command line (the message names the flag); do not retry as is |
   | 2 | the API refused: read `code` and `details` from stderr, change the request |
   | 3 | the order failed (`code` `ORDER_FAILED`: read `details.statusReason`), or a day-2 order completed but the instance is not in its target state (`INSTANCE_NOT_IN_TARGET_STATE`: read `details.state`); nothing to retry blindly |
-  | 4 | still running: `emma order wait ID` again, or `emma order get ID` later; do not re-order |
+  | 4 | still running (also after Ctrl-C or SIGTERM while waiting): `emma order wait ID` again, or `emma order get ID` later; do not re-order |
   | 5 | outcome unknown: check (orders list, `details.idempotencyKey`) before acting again |
   | 6 | credentials or permission: stop and tell the user; retrying will not help |
 
