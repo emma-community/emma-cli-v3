@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-
-	"go.yaml.in/yaml/v3"
 )
 
 // A --set expression is PATH=VALUE.
@@ -28,9 +26,11 @@ import (
 // none: it fills a key the lines have, it adds it to none. Keys cannot
 // contain ".", "[" or "]".
 //
-// VALUE is read as one YAML value: 4 is a number, true a boolean, null a
-// null, [a, b] a list, {k: v} a map, anything else a string. Quote it to
-// force a string: name="007". An empty VALUE is the empty string.
+// VALUE follows the scalar rule (scalar.go): a number only when its JSON
+// encoding is the text (4, -3, 1.5), true and false are booleans, null a
+// null, [a, b] a list, {k: v} a map, anything else the string as typed
+// (1.10, 007, 2024-01-01, #prod). Quote it to force a string: name="4".
+// An empty VALUE is the empty string.
 
 // step is one step of a path: a map key, or a list selector: an index, a
 // productKey (sel) or every element (all).
@@ -108,18 +108,6 @@ func selector(s string) (step, error) {
 		return step{index: n, isIdx: true}, nil
 	}
 	return step{sel: s}, nil
-}
-
-// ParseValue reads the VALUE of a --set expression as one YAML value.
-func ParseValue(s string) (any, error) {
-	if s == "" {
-		return "", nil
-	}
-	var v any
-	if err := yaml.Unmarshal([]byte(s), &v); err != nil {
-		return nil, fmt.Errorf("value %q is not a YAML value (quote it to make it a string): %w", s, err)
-	}
-	return normalize(v), nil
 }
 
 // Set applies one PATH=VALUE expression to doc.

@@ -77,7 +77,11 @@ instances, not groups. -o name prints the instance ids. Needs READ.`,
 			if err != nil {
 				return err
 			}
-			return a.render(instanceListView(pg))
+			if err := a.render(instanceListView(pg)); err != nil {
+				return err
+			}
+			a.listHint(len(pg.Content), pg.Number, pg.Size, int64(pg.TotalElements))
+			return nil
 		},
 	}
 	f.bind(cmd)
@@ -104,6 +108,16 @@ func instanceListView(pg *emma.InstancePage) output.View {
 		Data:    output.NewList(items, pg.Number, pg.Size, int64(pg.TotalElements)),
 		Headers: []string{"ID", "PRODUCT", "NAME", "STATUS", "STATE", "PROVIDER", "CREATED"}, Rows: rows, Names: names,
 	}
+}
+
+// listHint tells, on stderr and in table mode, that a list shows only part of
+// what exists, and how to get the rest (C15). JSON and YAML carry page, size
+// and total in the list itself.
+func (a *App) listHint(shown, page, size int, total int64) {
+	if a.format != output.Table || int64(page)*int64(size)+int64(shown) >= total {
+		return
+	}
+	_, _ = fmt.Fprintf(a.IO.Err, "Showing %d of %d (page %d): use --page and --size to see more.\n", shown, total, page)
 }
 
 func orDash(s string, ok bool) string {
@@ -425,6 +439,11 @@ func (a *App) checkState(ctx context.Context, c *emma.Client, id uuid.UUID, acti
 		_, _ = fmt.Fprintf(a.IO.Err, "Checking that instance %s is %s…\n", id, strings.Join(target, " or "))
 	}
 	in, reached, err := a.settle(ctx, c, id, target)
+	if ctx.Err() != nil {
+		return &interruptedError{cause: ctx.Err(), msg: fmt.Sprintf("interrupted while checking that instance %s is %s: order %s was placed "+
+			"(status %s), so do not order again: check it with `emma instance get %s` and `emma order get %s`",
+			id, strings.Join(target, " or "), res.Order.OrderId, res.Progress.Status, id, res.Order.OrderId)}
+	}
 	if err != nil {
 		a.warn(res, fmt.Sprintf("order %s ended with status %s, but the state of instance %s could not be read: %v", res.Order.OrderId, res.Progress.Status, id, err))
 		return orderErr
@@ -456,9 +475,26 @@ func (a *App) warn(res *ActionResult, msg string) {
 	_, _ = fmt.Fprintln(a.IO.Err, "Warning: "+msg)
 }
 
+// interruptedError is a user interrupt (Ctrl-C, SIGTERM) after an order was
+// placed: it exits like a timeout (4), the order is not undone. The exit code
+// of every interrupt phase is the business of the interrupt unit (CLI-1).
+type interruptedError struct {
+	cause error
+	msg   string
+}
+
+func (e *interruptedError) Error() string { return e.msg }
+func (e *interruptedError) Unwrap() error { return e.cause }
+
+// Is makes an interrupt after a placed order a timeout for exitcode.Of.
+func (e *interruptedError) Is(target error) bool { return target == context.DeadlineExceeded }
+
 // settle reads the instance until its state is one of target or the settle
-// window passes, and returns the last read and whether it reached target.
+// window passes, and returns the last read and whether it reached target. A
+// read that fails is retried within the window: only a window of failed
+// reads is an error. An interrupt of ctx returns its error.
 func (a *App) settle(ctx context.Context, c *emma.Client, id uuid.UUID, target []string) (*emma.Instance, bool, error) {
+	parent := ctx
 	window := a.settleWindow
 	if window <= 0 {
 		window = defaultSettle
@@ -470,21 +506,30 @@ func (a *App) settle(ctx context.Context, c *emma.Client, id uuid.UUID, target [
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
 	var last *emma.Instance
+	var readErr error
 	for {
 		in, err := c.Instances().Get(ctx, id)
 		switch {
+		case parent.Err() != nil:
+			return nil, false, parent.Err()
 		case err == nil:
-			last = in
+			last, readErr = in, nil
 			if inStates(stateOf(in), target) {
 				return in, true, nil
 			}
-		case ctx.Err() == nil || last == nil:
-			return nil, false, err
+		case ctx.Err() == nil:
+			readErr = err // a transient failure: read again within the window
 		}
 		t := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
 			t.Stop()
+			switch {
+			case parent.Err() != nil:
+				return nil, false, parent.Err()
+			case last == nil:
+				return nil, false, readErr
+			}
 			return last, false, nil
 		case <-t.C:
 		}

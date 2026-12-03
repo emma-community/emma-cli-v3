@@ -68,7 +68,11 @@ func (a *App) orderListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.render(orderListView(pg, pr))
+			if err := a.render(orderListView(pg, pr)); err != nil {
+				return err
+			}
+			a.listHint(len(pg.Content), pgPage(pg, pr), pgSize(pg, pr), pgTotal(pg))
+			return nil
 		},
 	}
 	f.bind(cmd)
@@ -87,6 +91,29 @@ func upper(ss []string) []string {
 	return out
 }
 
+// pgPage, pgSize and pgTotal are the paging of an order page: the server's
+// numbers, else the request's page and size and the count shown.
+func pgPage(pg *emma.OrderPage, pr emma.PageRequest) int {
+	if pg.Page.Number != nil {
+		return int(*pg.Page.Number)
+	}
+	return pr.Page
+}
+
+func pgSize(pg *emma.OrderPage, pr emma.PageRequest) int {
+	if pg.Page.Size != nil {
+		return int(*pg.Page.Size)
+	}
+	return pr.Size
+}
+
+func pgTotal(pg *emma.OrderPage) int64 {
+	if pg.Page.TotalElements != nil {
+		return *pg.Page.TotalElements
+	}
+	return int64(len(pg.Content))
+}
+
 func orderListView(pg *emma.OrderPage, pr emma.PageRequest) output.View {
 	rows := make([][]string, 0, len(pg.Content))
 	names := make([]string, 0, len(pg.Content))
@@ -98,18 +125,8 @@ func orderListView(pg *emma.OrderPage, pr emma.PageRequest) output.View {
 		rows = append(rows, []string{o.OrderId.String(), orEmpty(o.Name), o.Status, o.Stage, o.OrderType, source, timeText(o.CreatedAt)})
 		names = append(names, o.OrderId.String())
 	}
-	page, size, total := pr.Page, pr.Size, int64(len(pg.Content))
-	if pg.Page.Number != nil {
-		page = int(*pg.Page.Number)
-	}
-	if pg.Page.Size != nil {
-		size = int(*pg.Page.Size)
-	}
-	if pg.Page.TotalElements != nil {
-		total = *pg.Page.TotalElements
-	}
 	return output.View{
-		Data:    output.NewList(pg.Content, page, size, total),
+		Data:    output.NewList(pg.Content, pgPage(pg, pr), pgSize(pg, pr), pgTotal(pg)),
 		Headers: []string{"ID", "NAME", "STATUS", "STAGE", "TYPE", "SOURCE", "CREATED"}, Rows: rows, Names: names,
 	}
 }

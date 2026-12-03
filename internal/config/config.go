@@ -26,6 +26,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -95,16 +96,32 @@ func Load(path string) (*Config, error) {
 }
 
 // Save writes cfg to path atomically with mode 0600, creating its directory
-// with mode 0700 when it does not exist.
+// with mode 0700 when it does not exist. In the default directory it also
+// tightens an existing wide directory to 0700; a directory of the user's own
+// choosing is left as it is, with a warning on stderr when others can write it.
 func Save(cfg *Config, path string) error { return SaveWith(cfg, path, os.Stderr) }
+
+// isDefaultDir reports whether dir is the default config directory, the one
+// the CLI owns: it is tightened to 0700. A directory the user chose is never
+// chmodded.
+func isDefaultDir(dir string) bool {
+	home, err := os.UserHomeDir()
+	return err == nil && filepath.Clean(dir) == filepath.Join(home, ".emma", "v3")
+}
 
 // SaveWith is Save, writing its warnings (a config directory that others can
 // write to) to warn.
 func SaveWith(cfg *Config, path string, warn io.Writer) error {
-	_ = warn
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("creating config directory: %w", err)
+	}
+	if isDefaultDir(dir) {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("securing config directory: %w", err)
+		}
+	} else if fi, err := os.Stat(dir); err == nil && runtime.GOOS != "windows" && fi.Mode().Perm()&0o022 != 0 {
+		_, _ = fmt.Fprintf(warn, "Warning: config directory %s is writable by others (mode %o); the config holds the client secret\n", dir, fi.Mode().Perm())
 	}
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
