@@ -10,9 +10,11 @@ COVER_PKGS = $(shell $(GO) list ./internal/... | grep -v '/testutil')
 
 COVER_MIN = 90.0
 
-.PHONY: all build emma vet test live cover lint tidy-check snapshot release-check vuln actionlint check-pins
+.PHONY: all build emma vet test live cover lint tidy-check snapshot release-check vuln actionlint check-pins check-sdk-pin
 
 all: build vet lint test cover check-pins
+
+GO_MOD ?= go.mod
 
 build:
 	$(GO) build ./...
@@ -64,3 +66,11 @@ actionlint:
 check-pins:
 	@bad=$$(grep -HnE '^[[:space:]-]*uses:' .github/workflows/*.yml | grep -vE 'uses:[[:space:]]+[^@[:space:]]+@[0-9a-f]{40}([[:space:]]|$$)' || true); \
 	if [ -n "$$bad" ]; then echo "unpinned actions:"; echo "$$bad"; exit 1; fi
+
+# A release names the SDK by tag, never by pseudo-version (a branch commit):
+# go.mod must not require emma-go-sdk-v3 at vX.Y.Z-0.yyyymmddhhmmss-abcdefabcdef.
+# CI runs it on main and on tags; a pull request may pin a commit while the
+# SDK change it needs is in review.
+check-sdk-pin:
+	@bad=$$(grep -E 'emma-go-sdk-v3[[:space:]]+v[^[:space:]]*[-.][0-9]{14}-[0-9a-f]{12}' $(GO_MOD) || true); \
+	if [ -n "$$bad" ]; then echo "$(GO_MOD) pins the SDK to a pseudo-version; tag the SDK and require the tag:"; echo "$$bad"; exit 1; fi

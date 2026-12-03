@@ -3,11 +3,25 @@
 All notable changes to the emma CLI v3. Versions follow
 [Semantic Versioning](https://semver.org/); until the v3 rehearsal passes,
 releases are pre-releases and any of them may change commands or output. The
-exit codes are a contract from the first release.
+exit codes may change before 1.0; each change is listed under Behaviour changes.
 
 ## Unreleased
 
 Behaviour changes:
+
+- Exit codes: Ctrl-C or SIGTERM before anything was written exits 130 or 143
+  (`INTERRUPTED`, "nothing was ordered"); while waiting for a placed order it
+  exits 4 with the order id; while a write may be in flight it exits 5 with the
+  idempotency key. An order stuck in `accept_failed` for more than 3 minutes
+  exits 4 (`ORDER_ACCEPT_STALLED`) instead of 3. An unreadable API answer, an
+  HTML error page, 408, 425 and 429, and a token call that timed out exit 5
+  (`NO_USABLE_ANSWER` when nothing was written) instead of 1 or 6. Errors
+  carry `retryAfterSeconds` and a short `bodyPreview`.
+- Recovery: an exit 5 from `plan order`, `apply`, `plan create` or
+  `preset create` reports `planId`, `projectionToken`, `presetKey` and the
+  recipe. `plan order` and `instance pause|resume|reboot|delete` accept
+  `--idempotency-key`; with a key `plan order` sends one order and never
+  re-asks about a changed plan.
 
 - One scalar rule for `--set` and unquoted values in plan and preset files: a
   plain value is a number only if it reads back as the same text, so `007`,

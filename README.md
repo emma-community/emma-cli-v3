@@ -435,10 +435,12 @@ error code or the CLI's (`USAGE`, `AUTH`, `TIMEOUT`, `OUTCOME_UNKNOWN`,
 | 0 | success; an order completed |
 | 1 | usage or validation error, a prompt refused without a terminal, or a local failure (config file) |
 | 2 | the API refused the request (4xx other than 401/403) |
-| 3 | an order ended `failed`, `partial_failure` or `accept_failed`, or a day-2 order completed but the instance is not in its target state |
-| 4 | timeout, or Ctrl-C / SIGTERM, while an order (or resource) was still running; it may still finish |
-| 5 | outcome unknown: an order may or may not have been placed, or the API gave no usable answer (5xx, network) |
+| 3 | an order ended `failed` or `partial_failure`, or a day-2 order completed but the instance is not in its target state |
+| 4 | an order was placed and is not finished: timeout, Ctrl-C / SIGTERM while waiting, or `accept_failed` for more than 3 minutes (`ORDER_ACCEPT_STALLED`); it may still finish, so do not order again |
+| 5 | outcome unknown: an order may or may not have been placed (the error carries the idempotency key; replay with `--idempotency-key`), or the API gave no usable answer (5xx, 429, network, an unreadable body; `NO_USABLE_ANSWER` when nothing was written: retrying is safe) |
 | 6 | authentication or permission: no or wrong credentials, HTTP 401/403 |
+| 130 | Ctrl-C (SIGINT) before anything was written: nothing was ordered (`INTERRUPTED`) |
+| 143 | SIGTERM before anything was written: nothing was ordered (`INTERRUPTED`) |
 
 The mapping from SDK errors lives in [`internal/exitcode`](internal/exitcode/exitcode.go).
 A plan that was saved but cannot be ordered exits 2 with code

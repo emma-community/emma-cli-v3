@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -94,3 +95,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make actionlint check-pins vuln
+      # A pull request may pin an SDK commit; main and release tags may not.
+      - name: SDK is pinned to a tag
+        if: github.event_name == 'push'
+        run: make check-sdk-pin

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -155,13 +156,25 @@ nothing; order it with ` + "`emma plan order ID`" + `. Needs MANAGE.
 			}
 			p, err := c.Plans().Create(cmd.Context(), planfile.PlanRequest(req))
 			if err != nil {
-				return err
+				return planCreateFailed(err)
 			}
 			return a.render(planView(p))
 		},
 	}
 	f.bind(cmd)
 	return cmd
+}
+
+// planCreateFailed adds to a plan create whose outcome is unknown how to
+// recover: a draft plan holds no resources and costs nothing, so the plan
+// is looked up and a duplicate deleted; re-running plan create is safe.
+func planCreateFailed(err error) error {
+	var placement *emma.PlacementError
+	if !errors.As(err, &placement) {
+		return err
+	}
+	return &exitcode.Annotated{Err: err,
+		Note: "the plan may have been saved: look for it with `emma plan list` and delete a duplicate (a draft costs nothing, so running plan create again is safe)"}
 }
 
 func parseID(what, s string) (uuid.UUID, error) {
@@ -263,6 +276,7 @@ Asks first; without a terminal pass --yes.`,
 
 type orderFlags struct {
 	token string
+	key   keyFlag
 	waitFlags
 }
 
@@ -283,12 +297,22 @@ exits 2 and the JSON error's details carry the new plan.
 
 The order is returned at once; --wait blocks until it completes (exit 0),
 fails (3) or --timeout passes while it runs (4). Exit 5 means the order may
-or may not have been placed: check before ordering again. Needs MANAGE.` + waitLong,
+or may not have been placed: check before ordering again, or replay it:
+the error names the key (and, under -o json, the plan id and projection
+token), and the same key with the same plan and token never orders twice:
+
+  emma plan order ID --idempotency-key KEY --projection-token TOKEN
+
+Needs MANAGE.` + waitLong,
 		Example: `  emma plan order 0b7f… --wait
   emma plan order "$id" --projection-token "$token" --yes -o json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := parseID("plan id", args[0])
+			if err != nil {
+				return err
+			}
+			key, err := f.key.parse()
 			if err != nil {
 				return err
 			}
@@ -312,9 +336,10 @@ or may not have been placed: check before ordering again. Needs MANAGE.` + waitL
 			} else if err := a.IO.Confirm(a.yes, fmt.Sprintf("Order plan %s?", id)); err != nil {
 				return err
 			}
-			return a.order(cmd, c, id, plan, token, f.waitFlags)
+			return a.order(cmd, c, id, plan, token, key, f.waitFlags)
 		},
 	}
+	f.key.bindKey(cmd)
 	cmd.Flags().StringVar(&f.token, "projection-token", "", "the plan's projectionToken as you saw it (default: read the plan now)")
 	f.bindWait(cmd)
 	return cmd

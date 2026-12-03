@@ -52,9 +52,75 @@ type App struct {
 
 // Main runs the process's command line and returns its exit code.
 func Main() int {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return Run(ctx, os.Args[1:], cmdutil.System(), os.Getenv)
+	return runWithSignals(os.Args[1:], cmdutil.System(), os.Getenv, signal.Notify, signal.Stop)
+}
+
+// signalCause is the cause of the context a signal cancels: it tells the
+// exit code which signal ended the command.
+type signalCause struct{ sig os.Signal }
+
+func (c *signalCause) Error() string { return "interrupted by " + c.sig.String() }
+
+// runWithSignals runs args with a context that the first SIGINT or SIGTERM
+// cancels, recording the signal as the cause. It then gives the signals back
+// to the runtime (stop), so that a second one ends the process at once.
+// notify and stop are signal.Notify and signal.Stop; tests inject their own.
+func runWithSignals(args []string, streams *cmdutil.IOStreams, getenv func(string) string,
+	notify func(chan<- os.Signal, ...os.Signal), stop func(chan<- os.Signal),
+) int {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	ch := make(chan os.Signal, 1)
+	notify(ch, os.Interrupt, syscall.SIGTERM)
+	defer stop(ch)
+	go func() {
+		select {
+		case sig := <-ch:
+			stop(ch)
+			cancel(&signalCause{sig: sig})
+		case <-ctx.Done():
+		}
+	}()
+	return Run(ctx, args, streams, getenv)
+}
+
+// signalOf is the signal that cancelled ctx, SIGINT when it was not one.
+func signalOf(ctx context.Context) os.Signal {
+	var c *signalCause
+	if errors.As(context.Cause(ctx), &c) {
+		return c.sig
+	}
+	return os.Interrupt
+}
+
+// cancelled reports whether err is the cancellation of ctx. The HTTP client
+// reports a cancelled request with the context's cause, which for a signal is
+// not context.Canceled.
+func cancelled(ctx context.Context, err error) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(ctx))
+}
+
+// classify turns an interrupt of a command that had written nothing into an
+// [exitcode.InterruptedError], and marks an answerless failure of a request
+// that wrote nothing as safe to retry. A write that may have been sent keeps
+// its placement error (exit 5) and a wait its own interrupt (exit 4).
+func classify(ctx context.Context, err error) error {
+	var interrupted *exitcode.InterruptedError
+	var placement *emma.PlacementError
+	switch {
+	case errors.As(err, &interrupted), errors.As(err, &placement):
+		return err
+	case cancelled(ctx, err):
+		sig := signalOf(ctx)
+		return &exitcode.InterruptedError{Signal: sig, Phase: exitcode.BeforeWrite, Err: err,
+			Msg: fmt.Sprintf("interrupted by %s before anything was written: nothing was ordered", sig)}
+	case exitcode.Of(err) == exitcode.Unknown && exitcode.NoWrite(err):
+		return &exitcode.NoAnswerError{Err: err}
+	}
+	return err
 }
 
 // Run executes args and returns the exit code. Errors are written to the
@@ -72,6 +138,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	if err == nil {
 		return exitcode.OK
 	}
+	err = classify(ctx, err)
 	// A failure before PersistentPreRunE (a bad flag) still honours a
 	// valid -o seen so far.
 	f, perr := output.ParseFormat(a.outputFlag)

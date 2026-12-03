@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
 	emma "github.com/emma-community/emma-go-sdk-v3"
@@ -66,7 +67,7 @@ func (a *App) apply(cmd *cobra.Command, f applyFlags) error {
 	}
 	plan, err := c.Plans().Create(ctx, planfile.PlanRequest(req))
 	if err != nil {
-		return err
+		return planCreateFailed(err)
 	}
 	token, err := orderable(plan)
 	if err != nil {
@@ -77,7 +78,7 @@ func (a *App) apply(cmd *cobra.Command, f applyFlags) error {
 	if err := a.IO.Confirm(a.yes, orderQuestion(plan)); err != nil {
 		return a.dropPlan(c, plan, err)
 	}
-	return a.order(cmd, c, plan.PlanId, plan, token, f.waitFlags)
+	return a.order(cmd, c, plan.PlanId, plan, token, uuid.Nil, f.waitFlags)
 }
 
 // dropPlan deletes a plan apply saved but will not order, and returns

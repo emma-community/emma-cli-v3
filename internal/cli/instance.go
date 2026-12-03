@@ -373,6 +373,7 @@ stands and a warning says so.`
 
 func (a *App) actionCmd(action emma.Action) *cobra.Command {
 	var w waitFlags
+	var k keyFlag
 	verb := strings.ToLower(string(action))
 	long := actionHelp[action][1] + "\n\nCheck `emma instance operations ID` first: an ineligible operation is refused\n(exit 2)." + waitLong
 	if action != emma.ActionDelete {
@@ -385,16 +386,22 @@ func (a *App) actionCmd(action emma.Action) *cobra.Command {
 		Example: fmt.Sprintf("  emma instance %s 0b7f… --wait -o json", verb),
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.act(cmd.Context(), args[0], action, w)
+			key, err := k.parse()
+			if err != nil {
+				return err
+			}
+			return a.act(cmd.Context(), args[0], action, key, w)
 		},
 	}
 	w.bindWait(cmd)
+	k.bindKey(cmd)
 	return cmd
 }
 
 // act places a day-2 order on an instance and, with --wait, waits for it
-// and checks the instance's state.
-func (a *App) act(ctx context.Context, arg string, action emma.Action, w waitFlags) error {
+// and checks the instance's state. A key of the caller's (uuid.Nil: none) is
+// the Idempotency-Key, to replay the order after an exit 5.
+func (a *App) act(ctx context.Context, arg string, action emma.Action, key uuid.UUID, w waitFlags) error {
 	id, err := parseID("instance id", arg)
 	if err != nil {
 		return err
@@ -408,7 +415,18 @@ func (a *App) act(ctx context.Context, arg string, action emma.Action, w waitFla
 	if err != nil {
 		return err
 	}
-	o, err := c.Instances().Do(ctx, id, action, emma.WithIdempotencyKey(a.newID()))
+	orderKey := key
+	if orderKey == uuid.Nil {
+		orderKey = a.newID()
+	}
+	o, err := c.Instances().Do(ctx, id, action, emma.WithIdempotencyKey(orderKey))
+	if errors.Is(err, emma.ErrInstanceGone) && key != uuid.Nil {
+		// The earlier order under this key may be what deleted it; the
+		// pre-read cannot say.
+		return &exitcode.Annotated{Err: fmt.Errorf("product instance %s does not exist (possibly deleted by the earlier order under key %s): "+
+			"nothing new was ordered; confirm it with `emma order list` or `emma order get`: %w", id, key, err),
+			Extra: map[string]any{"idempotencyKey": key.String()}}
+	}
 	if errors.Is(err, emma.ErrInstanceGone) {
 		return fmt.Errorf("product instance %s does not exist in this project (deleted already?): nothing was ordered: %w", id, err)
 	}
@@ -420,13 +438,32 @@ func (a *App) act(ctx context.Context, arg string, action emma.Action, w waitFla
 		return a.render(res.view())
 	}
 	res.Progress, err = a.WaitOrder(ctx, c, o.OrderId, w.timeout)
-	if _, ok := targetStates[action]; ok && res.Progress != nil && emma.IsTerminal(res.Progress.Status) {
+	var stalled *exitcode.PendingError
+	if errors.As(err, &stalled) {
+		// accept_failed past the grace is no verdict on the instance: read
+		// its state once for the report and settle nothing (D3).
+		a.noteInstance(ctx, c, id, stalled, &res)
+	} else if _, ok := targetStates[action]; ok && res.Progress != nil && emma.IsTerminal(res.Progress.Status) {
 		err = a.checkState(ctx, c, id, action, &res, err)
 	}
 	if rerr := a.render(res.view()); rerr != nil {
 		return errors.Join(err, rerr)
 	}
 	return err
+}
+
+// noteInstance reads the instance once after an order stalled in
+// accept_failed and puts its state in the error's details and in res. A
+// failed read is only noted: the order's outcome stands.
+func (a *App) noteInstance(ctx context.Context, c *emma.Client, id uuid.UUID, stalled *exitcode.PendingError, res *ActionResult) {
+	in, err := c.Instances().Get(ctx, id)
+	if err != nil {
+		return
+	}
+	res.Instance = in
+	if d, ok := stalled.Details.(map[string]any); ok {
+		d["productInstanceId"], d["state"] = id, stateOf(in)
+	}
 }
 
 // checkState reads the instance after its day-2 order ended and settles the
@@ -438,9 +475,10 @@ func (a *App) checkState(ctx context.Context, c *emma.Client, id uuid.UUID, acti
 	}
 	in, reached, err := a.settle(ctx, c, id, target)
 	if ctx.Err() != nil {
-		return &interruptedError{cause: ctx.Err(), msg: fmt.Sprintf("interrupted while checking that instance %s is %s: order %s was placed "+
-			"(status %s), so do not order again: check it with `emma instance get %s` and `emma order get %s`",
-			id, strings.Join(target, " or "), res.Order.OrderId, res.Progress.Status, id, res.Order.OrderId)}
+		return &exitcode.InterruptedError{Signal: signalOf(ctx), Phase: exitcode.Waiting, OrderID: res.Order.OrderId, Err: ctx.Err(),
+			Msg: fmt.Sprintf("interrupted by %s while checking that instance %s is %s: order %s was placed "+
+				"(status %s), so do not order again: check it with `emma instance get %s` and `emma order get %s`",
+				signalOf(ctx), id, strings.Join(target, " or "), res.Order.OrderId, res.Progress.Status, id, res.Order.OrderId)}
 	}
 	if err != nil {
 		a.warn(res, fmt.Sprintf("order %s ended with status %s, but the state of instance %s could not be read: %v", res.Order.OrderId, res.Progress.Status, id, err))
@@ -495,20 +533,6 @@ func (a *App) warn(res *ActionResult, msg string) {
 	res.Warning = msg
 	_, _ = fmt.Fprintln(a.IO.Err, "Warning: "+msg)
 }
-
-// interruptedError is a user interrupt (Ctrl-C, SIGTERM) after an order was
-// placed: it exits like a timeout (4), the order is not undone. The exit code
-// of every interrupt phase is the business of the interrupt unit (CLI-1).
-type interruptedError struct {
-	cause error
-	msg   string
-}
-
-func (e *interruptedError) Error() string { return e.msg }
-func (e *interruptedError) Unwrap() error { return e.cause }
-
-// Is makes an interrupt after a placed order a timeout for exitcode.Of.
-func (e *interruptedError) Is(target error) bool { return target == context.DeadlineExceeded }
 
 // settle reads the instance until its state is one of target or the settle
 // window passes, and returns the last read and whether it reached target. A

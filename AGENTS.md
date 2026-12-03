@@ -13,9 +13,11 @@ Rules for scripts and AI agents that run the `emma` CLI.
   | 1 | fix the command line (the message names the flag); do not retry as is |
   | 2 | the API refused: read `code` and `details` from stderr, change the request |
   | 3 | the order failed (`code` `ORDER_FAILED`: read `details.statusReason`), or a day-2 order completed but the instance is not in its target state (`INSTANCE_NOT_IN_TARGET_STATE`: read `details.state`); nothing to retry blindly |
-  | 4 | still running (also after Ctrl-C or SIGTERM while waiting): `emma order wait ID` again, or `emma order get ID` later; do not re-order |
-  | 5 | outcome unknown: check (orders list, `details.idempotencyKey`) before acting again |
+  | 4 | an order was placed and is not finished: still running at `--timeout`, interrupted by Ctrl-C or SIGTERM while waiting, or stuck in `accept_failed` for more than 3 minutes (`ORDER_ACCEPT_STALLED`; `details.orderId`, `details.status`): `emma order wait ID` again, or `emma order get ID` later; never re-order |
+  | 5 | outcome unknown, or no usable answer: see "Exit 5" below before acting again |
   | 6 | credentials or permission: stop and tell the user; retrying will not help |
+  | 130 | interrupted by SIGINT before anything was written (`INTERRUPTED`, "nothing was ordered"): nothing to clean up; run it again if still wanted |
+  | 143 | the same for SIGTERM |
 
 - On failure, stderr under `-o json` is one document:
   `{"error": "...", "status": 403|null, "code": "FORBIDDEN", "details": {...}|null}`.
@@ -123,6 +125,38 @@ emma apply -f vm.yaml --set 'products[subnet].attributes.cidr=10.20.0.0/24' \
 - Exit 5: the order may have been placed; `details.idempotencyKey` names the
   attempt. Check the project's orders before ordering again.
 
+### Exit 5: look first, then replay
+
+Exit 5 has three shapes; `code` and `details` tell them apart.
+
+- `code` `NO_USABLE_ANSWER` (a read, or a write refused before it ran: 5xx, 429,
+  network, an HTML page): nothing was written, so retrying is safe. Wait
+  `details.retryAfterSeconds` when present, else back off 5 s, doubling to 60 s,
+  and give up after a few tries.
+- `details.idempotencyKey` is set: the write may have happened. Do not order
+  again with a new key. Look first: `emma order list -o json`. If the order is
+  not there, replay it with the same key:
+
+  ```sh
+  emma plan order "$planId" --idempotency-key "$key" --projection-token "$token" --yes --wait -o json
+  # planId, projectionToken and idempotencyKey are all in stderr .details
+  ```
+
+  The replay reads no plan and returns the same order if the first call got
+  through. Exit 2 `CONFLICT` on it means the key was used for a different
+  request: stop and tell the user. `ERR_ORDER_IN_PROGRESS`: wait a few seconds
+  and replay the same key.
+- `plan create` or `apply` exit 5: the plan may be saved. `emma plan list -o json`
+  shows it; delete a duplicate with `emma plan delete`. Running `plan create`
+  again is safe.
+- `preset create` exit 5: `emma preset list --key <presetKey> -o json` (the key is in
+  `details.presetKey`); a second create meets the permanent key and fails 409.
+
+`instance pause|resume|reboot|delete` take `--idempotency-key` too. Replaying a
+delete whose first call got through answers "product instance does not exist":
+that is exit 2 and the message says nothing new was ordered; confirm with
+`emma order list`.
+
 ### Two steps, to show the price first
 
 ```sh
@@ -151,7 +185,9 @@ emma instance reboot "$id" --wait --timeout 15m -o json
 #       (the order completed, the machine is not POWERED_ON): exit 3: the order
 #       failed; read stderr .details.state and the instance
 #       (`emma instance get`) before acting, and tell the user.
-#    4: still running: `emma order wait <order id from stdout> -o json`.
+#    4: still running (or stuck in accept_failed over 3 minutes,
+#       ORDER_ACCEPT_STALLED): `emma order wait <order id> -o json` or
+#       `emma order get <order id>`; never reboot again.
 ```
 
 `pause` aims at `POWERED_OFF` (or `SUSPENDED`/`PAUSED`), `resume` and

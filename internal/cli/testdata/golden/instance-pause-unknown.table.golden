@@ -1,4 +1,4 @@
 exit: 5
 --- stdout
 --- stderr
-Error: emma: the order outcome is unknown (idempotency key 00000000-0000-4000-8000-0000000e0001): emma: POST /external/v2/companies/11111111-1111-4111-8111-111111111111/project-groups/22222222-2222-4222-8222-222222222222/projects/33333333-3333-4333-8333-333333333333/orders: HTTP 503 UNAVAILABLE: broker unavailable
+Error: emma: the write outcome is unknown (idempotency key 00000000-0000-4000-8000-0000000e0001): emma: POST /external/v2/companies/11111111-1111-4111-8111-111111111111/project-groups/22222222-2222-4222-8222-222222222222/projects/33333333-3333-4333-8333-333333333333/orders: HTTP 503 UNAVAILABLE: broker unavailable
