@@ -5,7 +5,7 @@ All notable changes to the emma CLI v3. Versions follow
 releases are pre-releases and any of them may change commands or output. The
 exit codes may change before 1.0; each change is listed under Behaviour changes.
 
-## Unreleased
+## v0.1.0-rc.3 (2026-12-04)
 
 Behaviour changes:
 
