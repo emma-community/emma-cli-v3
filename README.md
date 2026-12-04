@@ -92,8 +92,9 @@ group and skips its lookup.
 
 ## Config
 
-The config file is `~/.emma/v3/config.yaml` (mode 0600, directory 0700),
-apart from the v2 CLI's `~/.emma/config.yaml`. `--config` or `$EMMA_CONFIG`
+The config file is `~/.emma/v3/config.yaml` (mode 0600, directory 0700: an existing wide default directory is tightened;
+a directory you chose with `--config` is never changed, and a warning on
+stderr says when others can write it), apart from the v2 CLI's `~/.emma/config.yaml`. `--config` or `$EMMA_CONFIG`
 selects another file. It holds named contexts and the current one:
 
 ```yaml
@@ -222,7 +223,7 @@ two disagree, `warning`:
 | Order | Instance | Exit |
 |---|---|---|
 | completed | in the target state | 0 |
-| failed | in the target state | 0, with a warning on stderr and in `warning` |
+| failed | in the target state | 0, with a warning on stderr and in `warning`; for `reboot` 3 (`ORDER_FAILED`, `details.state`), since the machine was already in the target state |
 | failed | not in it | 3, `ORDER_FAILED` |
 | completed | not in it | 3, `INSTANCE_NOT_IN_TARGET_STATE` (`details`: order status, state, target) |
 | either | could not be read | the order's own outcome, with a warning |
@@ -398,8 +399,11 @@ in order.
   attribute, adds it to none). A missing key is created (a list when an index
   follows); `[N]` one past the end appends. Keys cannot contain `.`, `[` or
   `]`. Use the attribute map form of the file to set attributes by key.
-- `VALUE` is one YAML value: `4` and `true` and `null` are typed, `[a, b]` is
-  a list, `{k: v}` a map, anything else a string. Quote it to force a string:
+- `VALUE` is one YAML value. A plain value is a number only when it reads
+  back as the same text (`4`, `1.5`; not `007`, `1e3`, `0x10`, `+5`), `true`
+  and `false` are booleans, `null` is null, anything else is a string (so
+  `1.10` and `0644` stay as typed). `[a, b]` is a list, `{k: v}` a map. The
+  same rule reads unquoted values in plan and preset files. Quote it to force a string:
   `--set 'products[0].attributes.name="007"'`. An empty value is `""`.
 
 Quote the expression in zsh and other shells that expand `[…]`. A bad path
@@ -426,19 +430,26 @@ error code or the CLI's (`USAGE`, `AUTH`, `TIMEOUT`, `OUTCOME_UNKNOWN`,
 
 ## Exit codes
 
-| Code | Meaning |
-|---|---|
-| 0 | success; an order completed |
-| 1 | usage or validation error, a prompt refused without a terminal, or a local failure (config file) |
-| 2 | the API refused the request (4xx other than 401/403) |
-| 3 | an order ended `failed`, `partial_failure` or `accept_failed`, or a day-2 order completed but the instance is not in its target state |
-| 4 | timeout while an order (or resource) was still running; it may still finish |
-| 5 | outcome unknown: an order may or may not have been placed, or the API gave no usable answer (5xx, network) |
-| 6 | authentication or permission: no or wrong credentials, HTTP 401/403 |
+| Code | Name | Meaning |
+|---|---|---|
+| 0 | OK | success; an order completed |
+| 1 | USAGE | usage or validation error, a prompt refused without a terminal, or a local failure (config file) |
+| 2 | API_REFUSAL | the API refused the request (4xx other than 401/403) |
+| 3 | ORDER_FAILED | an order ended `failed` or `partial_failure`, or a day-2 order completed but the instance is not in its target state |
+| 4 | TIMEOUT | an order was placed and is not finished: timeout, Ctrl-C / SIGTERM while waiting, or `accept_failed` for more than 3 minutes (`ORDER_ACCEPT_STALLED`); it may still finish, so do not order again |
+| 5 | OUTCOME_UNKNOWN | outcome unknown: an order may or may not have been placed (the error carries the idempotency key; replay with `--idempotency-key`), or the API gave no usable answer (5xx, 429, network, an unreadable body; `NO_USABLE_ANSWER` when nothing was written: retrying is safe); a failed `plan delete` or `preset delete` is `OUTCOME_UNKNOWN` with the id: check with `plan get` or `preset get`, and delete again (404 when it is done) |
+| 6 | AUTH | authentication or permission: no or wrong credentials, HTTP 401/403 |
+| 130 | INTERRUPTED | Ctrl-C (SIGINT) before anything was written: nothing was ordered (`INTERRUPTED`) |
+| 143 | INTERRUPTED | SIGTERM before anything was written: nothing was ordered (`INTERRUPTED`) |
 
 The mapping from SDK errors lives in [`internal/exitcode`](internal/exitcode/exitcode.go).
 A plan that was saved but cannot be ordered exits 2 with code
 `PLAN_NOT_EXECUTABLE` and its blockers in `details`.
+
+Plan and preset files must be one YAML document, with field names in the SDK's
+exact case. `ephemeralId` and `operationType` may be absent, not null or empty.
+A table list that shows fewer rows than exist prints `Showing N of M` on
+stderr: use `--page` and `--size`.
 
 ## No prompts without a terminal
 

@@ -1,0 +1,11 @@
+exit: 5
+--- stdout
+--- stderr
+{
+  "error": "emma: GET /external/v2/products: HTTP 502 UNKNOWN: 502 Bad Gateway (the API gave no usable answer; nothing was written, so retrying is safe)",
+  "status": 502,
+  "code": "NO_USABLE_ANSWER",
+  "details": {
+    "bodyPreview": "<html><body><h1>502 Bad Gateway</h1></body></html>"
+  }
+}

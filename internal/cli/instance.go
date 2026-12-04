@@ -77,7 +77,9 @@ instances, not groups. -o name prints the instance ids. Needs READ.`,
 			if err != nil {
 				return err
 			}
-			return a.render(instanceListView(pg))
+			err = a.render(instanceListView(pg))
+			a.listHint(len(pg.Content), pg.Number, pg.Size, int64(pg.TotalElements))
+			return err
 		},
 	}
 	f.bind(cmd)
@@ -104,6 +106,16 @@ func instanceListView(pg *emma.InstancePage) output.View {
 		Data:    output.NewList(items, pg.Number, pg.Size, int64(pg.TotalElements)),
 		Headers: []string{"ID", "PRODUCT", "NAME", "STATUS", "STATE", "PROVIDER", "CREATED"}, Rows: rows, Names: names,
 	}
+}
+
+// listHint tells, on stderr and in table mode, that a list shows only part of
+// what exists, and how to get the rest (C15). JSON and YAML carry page, size
+// and total in the list itself.
+func (a *App) listHint(shown, page, size int, total int64) {
+	if a.format != output.Table || int64(page)*int64(size)+int64(shown) >= total {
+		return
+	}
+	_, _ = fmt.Fprintf(a.IO.Err, "Showing %d of %d (page %d): use --page and --size to see more.\n", shown, total, page)
 }
 
 func orDash(s string, ok bool) string {
@@ -361,6 +373,7 @@ stands and a warning says so.`
 
 func (a *App) actionCmd(action emma.Action) *cobra.Command {
 	var w waitFlags
+	var k keyFlag
 	verb := strings.ToLower(string(action))
 	long := actionHelp[action][1] + "\n\nCheck `emma instance operations ID` first: an ineligible operation is refused\n(exit 2)." + waitLong
 	if action != emma.ActionDelete {
@@ -373,16 +386,22 @@ func (a *App) actionCmd(action emma.Action) *cobra.Command {
 		Example: fmt.Sprintf("  emma instance %s 0b7f… --wait -o json", verb),
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.act(cmd.Context(), args[0], action, w)
+			key, err := k.parse()
+			if err != nil {
+				return err
+			}
+			return a.act(cmd.Context(), args[0], action, key, w)
 		},
 	}
 	w.bindWait(cmd)
+	k.bindKey(cmd)
 	return cmd
 }
 
 // act places a day-2 order on an instance and, with --wait, waits for it
-// and checks the instance's state.
-func (a *App) act(ctx context.Context, arg string, action emma.Action, w waitFlags) error {
+// and checks the instance's state. A key of the caller's (uuid.Nil: none) is
+// the Idempotency-Key, to replay the order after an exit 5.
+func (a *App) act(ctx context.Context, arg string, action emma.Action, key uuid.UUID, w waitFlags) error {
 	id, err := parseID("instance id", arg)
 	if err != nil {
 		return err
@@ -396,7 +415,18 @@ func (a *App) act(ctx context.Context, arg string, action emma.Action, w waitFla
 	if err != nil {
 		return err
 	}
-	o, err := c.Instances().Do(ctx, id, action, emma.WithIdempotencyKey(a.newID()))
+	orderKey := key
+	if orderKey == uuid.Nil {
+		orderKey = a.newID()
+	}
+	o, err := c.Instances().Do(ctx, id, action, emma.WithIdempotencyKey(orderKey))
+	if errors.Is(err, emma.ErrInstanceGone) && key != uuid.Nil {
+		// The earlier order under this key may be what deleted it; the
+		// pre-read cannot say.
+		return &exitcode.Annotated{Err: fmt.Errorf("product instance %s does not exist (possibly deleted by the earlier order under key %s): "+
+			"nothing new was ordered; confirm it with `emma order list` or `emma order get`: %w", id, key, err),
+			Extra: map[string]any{"idempotencyKey": key.String()}}
+	}
 	if errors.Is(err, emma.ErrInstanceGone) {
 		return fmt.Errorf("product instance %s does not exist in this project (deleted already?): nothing was ordered: %w", id, err)
 	}
@@ -408,13 +438,32 @@ func (a *App) act(ctx context.Context, arg string, action emma.Action, w waitFla
 		return a.render(res.view())
 	}
 	res.Progress, err = a.WaitOrder(ctx, c, o.OrderId, w.timeout)
-	if _, ok := targetStates[action]; ok && res.Progress != nil && emma.IsTerminal(res.Progress.Status) {
+	var stalled *exitcode.PendingError
+	if errors.As(err, &stalled) {
+		// accept_failed past the grace is no verdict on the instance: read
+		// its state once for the report and settle nothing (D3).
+		a.noteInstance(ctx, c, id, stalled, &res)
+	} else if _, ok := targetStates[action]; ok && res.Progress != nil && emma.IsTerminal(res.Progress.Status) {
 		err = a.checkState(ctx, c, id, action, &res, err)
 	}
 	if rerr := a.render(res.view()); rerr != nil {
 		return errors.Join(err, rerr)
 	}
 	return err
+}
+
+// noteInstance reads the instance once after an order stalled in
+// accept_failed and puts its state in the error's details and in res. A
+// failed read is only noted: the order's outcome stands.
+func (a *App) noteInstance(ctx context.Context, c *emma.Client, id uuid.UUID, stalled *exitcode.PendingError, res *ActionResult) {
+	in, err := c.Instances().Get(ctx, id)
+	if err != nil {
+		return
+	}
+	res.Instance = in
+	if d, ok := stalled.Details.(map[string]any); ok {
+		d["productInstanceId"], d["state"] = id, stateOf(in)
+	}
 }
 
 // checkState reads the instance after its day-2 order ended and settles the
@@ -425,6 +474,12 @@ func (a *App) checkState(ctx context.Context, c *emma.Client, id uuid.UUID, acti
 		_, _ = fmt.Fprintf(a.IO.Err, "Checking that instance %s is %s…\n", id, strings.Join(target, " or "))
 	}
 	in, reached, err := a.settle(ctx, c, id, target)
+	if ctx.Err() != nil {
+		return &exitcode.InterruptedError{Signal: signalOf(ctx), Phase: exitcode.Waiting, OrderID: res.Order.OrderId, Err: ctx.Err(),
+			Msg: fmt.Sprintf("interrupted by %s while checking that instance %s is %s: order %s was placed "+
+				"(status %s), so do not order again: check it with `emma instance get %s` and `emma order get %s`",
+				signalOf(ctx), id, strings.Join(target, " or "), res.Order.OrderId, res.Progress.Status, id, res.Order.OrderId)}
+	}
 	if err != nil {
 		a.warn(res, fmt.Sprintf("order %s ended with status %s, but the state of instance %s could not be read: %v", res.Order.OrderId, res.Progress.Status, id, err))
 		return orderErr
@@ -432,6 +487,10 @@ func (a *App) checkState(ctx context.Context, c *emma.Client, id uuid.UUID, acti
 	state := stateOf(in)
 	res.Instance, res.State = in, &InstanceState{State: state, Target: target, Reached: reached}
 	switch {
+	case reached && orderErr != nil && action == emma.ActionReboot:
+		// A reboot's target is the state the machine was already in, so
+		// reaching it proves nothing: the failed order stands (C8).
+		return failedWithState(orderErr, res, id, state, target)
 	case reached && orderErr != nil:
 		a.warn(res, fmt.Sprintf("order %s ended with status %s, but instance %s is %s, the state %s aims at: the %s took effect "+
 			"(order fulfilment can report an operation that worked as failed)", res.Order.OrderId, res.Progress.Status, id, state,
@@ -451,14 +510,36 @@ func (a *App) checkState(ctx context.Context, c *emma.Client, id uuid.UUID, acti
 	}
 }
 
+// failedWithState is a failed day-2 order that the instance's state does not
+// excuse: exit 3, ORDER_FAILED, with the state read in the details.
+func failedWithState(orderErr error, res *ActionResult, id uuid.UUID, state string, target []string) error {
+	details := map[string]any{
+		"orderId": res.Order.OrderId, "status": res.Progress.Status,
+		"productInstanceId": id, "state": state, "target": target,
+	}
+	var failed *emma.OrderFailedError
+	if errors.As(orderErr, &failed) && failed.Order != nil && failed.Order.StatusReason != nil {
+		details["statusReason"] = *failed.Order.StatusReason
+	}
+	return &exitcode.StateError{
+		Code: "ORDER_FAILED",
+		Msg: fmt.Sprintf("%v; instance %s reads %s, which the failed order does not prove it changed: check it with `emma instance get %s` before acting",
+			orderErr, id, state, id),
+		Details: details,
+	}
+}
+
 func (a *App) warn(res *ActionResult, msg string) {
 	res.Warning = msg
 	_, _ = fmt.Fprintln(a.IO.Err, "Warning: "+msg)
 }
 
 // settle reads the instance until its state is one of target or the settle
-// window passes, and returns the last read and whether it reached target.
+// window passes, and returns the last read and whether it reached target. A
+// read that fails is retried within the window: only a window of failed
+// reads is an error. An interrupt of ctx returns its error.
 func (a *App) settle(ctx context.Context, c *emma.Client, id uuid.UUID, target []string) (*emma.Instance, bool, error) {
+	parent := ctx
 	window := a.settleWindow
 	if window <= 0 {
 		window = defaultSettle
@@ -470,21 +551,30 @@ func (a *App) settle(ctx context.Context, c *emma.Client, id uuid.UUID, target [
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
 	var last *emma.Instance
+	var readErr error
 	for {
 		in, err := c.Instances().Get(ctx, id)
 		switch {
+		case parent.Err() != nil:
+			return nil, false, parent.Err()
 		case err == nil:
-			last = in
+			last, readErr = in, nil
 			if inStates(stateOf(in), target) {
 				return in, true, nil
 			}
-		case ctx.Err() == nil || last == nil:
-			return nil, false, err
+		case ctx.Err() == nil:
+			readErr = err // a transient failure: read again within the window
 		}
 		t := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
 			t.Stop()
+			switch {
+			case parent.Err() != nil:
+				return nil, false, parent.Err()
+			case last == nil:
+				return nil, false, readErr
+			}
 			return last, false, nil
 		case <-t.C:
 		}

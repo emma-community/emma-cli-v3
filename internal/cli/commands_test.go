@@ -401,10 +401,10 @@ func TestConfigSaveFailure(t *testing.T) {
 	h := newHarness(t)
 	h.login(gw, "dev")
 	dir := filepath.Dir(h.cfgPath)
-	if err := os.Chmod(dir, 0o500); err != nil {
+	if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // a read-only directory is the point of the test
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // restore the directory the test made read-only
 	for _, args := range [][]string{
 		{"config", "use-context", "dev"}, {"config", "set", "contour", "dev"}, {"auth", "logout", "--yes"},
 		{"auth", "login", "--client-id", testutil.ClientID, "--client-secret", testutil.ClientSecret},
@@ -412,5 +412,54 @@ func TestConfigSaveFailure(t *testing.T) {
 		if r := h.run(args...); r.code != exitcode.Usage || !strings.Contains(r.err, "writing config") {
 			t.Errorf("%v: %d %s", args, r.code, r.err)
 		}
+	}
+}
+
+// TestPresetFile_RejectsMultiDocument (C18): a second document in a preset
+// file is an error naming it; nothing is sent.
+func TestPresetFile_RejectsMultiDocument(t *testing.T) {
+	h, gw := commerce(t)
+	r := h.run("preset", "create", "-f", "testdata/presets/multi-document.yaml")
+	if r.code != exitcode.Usage || !strings.Contains(r.err, "more than one document") {
+		t.Errorf("exit %d: %s", r.code, r.err)
+	}
+	if n := len(gw.Requests("POST", "/v2/presets")); n != 0 {
+		t.Errorf("%d presets sent", n)
+	}
+}
+
+// TestPresetFile_FieldNamesCaseSensitive (C20): a field that differs from a
+// known one only in case is refused, at the top and nested.
+func TestPresetFile_FieldNamesCaseSensitive(t *testing.T) {
+	for file, key := range map[string]string{"case-name.yaml": "Name", "case-nested.yaml": "ProductKey"} {
+		h, gw := commerce(t)
+		r := h.run("preset", "create", "-f", "testdata/presets/"+file)
+		if r.code != exitcode.Usage || !strings.Contains(r.err, key) || !strings.Contains(r.err, "case") {
+			t.Errorf("%s: exit %d: %s", file, r.code, r.err)
+		}
+		if n := len(gw.Requests("POST", "/v2/presets")); n != 0 {
+			t.Errorf("%s: %d presets sent", file, n)
+		}
+	}
+}
+
+// TestClient_RejectsPlainHTTPBaseURL: the SDK refuses a non-loopback http://
+// base URL (no bearer or secret in clear text); the CLI reports it as a usage
+// error with the reason, from a flag and from the environment, and saves nothing.
+func TestClient_RejectsPlainHTTPBaseURL(t *testing.T) {
+	const plain = "http://api.example.com"
+	h := newHarness(t)
+	r := h.run("auth", "login", "--client-id=x", "--api-url", plain, "--client-secret="+testutil.ClientSecret)
+	if r.code != exitcode.Usage || !strings.Contains(r.err, "must be https") {
+		t.Errorf("login flag: %d %s", r.code, r.err)
+	}
+	if _, err := os.Stat(h.cfgPath); err == nil {
+		t.Error("config written for a plain http:// URL")
+	}
+
+	h = newHarness(t)
+	h.env = map[string]string{"EMMA_API_URL": plain, "EMMA_CLIENT_ID": testutil.ClientID, "EMMA_CLIENT_SECRET": testutil.ClientSecret}
+	if r := h.run("whoami"); r.code != exitcode.Usage || !strings.Contains(r.err, "must be https") {
+		t.Errorf("env: %d %s", r.code, r.err)
 	}
 }

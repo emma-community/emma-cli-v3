@@ -31,7 +31,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"go.yaml.in/yaml/v3"
 
 	emma "github.com/emma-community/emma-go-sdk-v3"
 	"github.com/emma-community/emma-go-sdk-v3/gen/broker"
@@ -50,49 +49,6 @@ func Read(r io.Reader) (map[string]any, error) {
 // maps, lists and scalars.
 func Parse(data []byte) (map[string]any, error) { return ParseDocument(data, "plan file") }
 
-// ParseDocument parses any YAML or JSON document that must be a mapping,
-// such as a preset file, into maps, lists and scalars; what names the file
-// in errors.
-func ParseDocument(data []byte, what string) (map[string]any, error) {
-	var v any
-	if err := yaml.Unmarshal(data, &v); err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
-	if v == nil {
-		return nil, fmt.Errorf("%s: empty", what)
-	}
-	doc, ok := normalize(v).(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("%s: not a mapping", what)
-	}
-	return doc, nil
-}
-
-// normalize turns the map[any]any a YAML mapping with non-string keys
-// decodes to into map[string]any, recursively, so the document encodes as
-// JSON.
-func normalize(v any) any {
-	switch t := v.(type) {
-	case map[string]any:
-		for k, e := range t {
-			t[k] = normalize(e)
-		}
-		return t
-	case map[any]any:
-		m := make(map[string]any, len(t))
-		for k, e := range t {
-			m[fmt.Sprint(k)] = normalize(e)
-		}
-		return m
-	case []any:
-		for i, e := range t {
-			t[i] = normalize(e)
-		}
-		return t
-	}
-	return v
-}
-
 // Request turns a document into the SDK's plan check request: attribute maps
 // become [{attributeKey, value}] lists sorted by key, a line without an
 // ephemeralId gets one from mint, and one without an operationType is a
@@ -103,6 +59,9 @@ func Request(doc map[string]any, mint func() uuid.UUID) (emma.PlanCheckRequest, 
 	if p, ok := findPlaceholder(doc, ""); ok {
 		return req, fmt.Errorf("plan file: %s is still the placeholder %q: set it in the file or with --set %s=VALUE",
 			p.path, p.value, byKey(doc, p.path))
+	}
+	if err := CheckKeys(doc, req, "plan file"); err != nil {
+		return req, err
 	}
 	lines, ok := doc["products"].([]any)
 	if !ok || len(lines) == 0 {
@@ -118,11 +77,11 @@ func Request(doc map[string]any, mint func() uuid.UUID) (emma.PlanCheckRequest, 
 				line[k] = attributeList(m)
 			}
 		}
-		if _, ok := line["ephemeralId"]; !ok {
-			line["ephemeralId"] = mint().String()
+		if err := defaultLineField(line, i, "ephemeralId", func() string { return mint().String() }); err != nil {
+			return req, err
 		}
-		if _, ok := line["operationType"]; !ok {
-			line["operationType"] = string(broker.StageableOperationTypeCREATE)
+		if err := defaultLineField(line, i, "operationType", func() string { return string(broker.StageableOperationTypeCREATE) }); err != nil {
+			return req, err
 		}
 	}
 	raw, err := json.Marshal(doc)
@@ -143,6 +102,20 @@ func Request(doc map[string]any, mint func() uuid.UUID) (emma.PlanCheckRequest, 
 		}
 	}
 	return req, nil
+}
+
+// defaultLineField gives line its field when it has none; a field that is
+// there but null or empty is an error, not a request for the default (C19).
+func defaultLineField(line map[string]any, i int, field string, def func() string) error {
+	v, ok := line[field]
+	if !ok {
+		line[field] = def()
+		return nil
+	}
+	if s, isStr := v.(string); v == nil || isStr && strings.TrimSpace(s) == "" {
+		return fmt.Errorf("plan file: products[%d].%s is empty: leave it out to get the default", i, field)
+	}
+	return nil
 }
 
 func attributeList(m map[string]any) []any {

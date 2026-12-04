@@ -120,7 +120,7 @@ func TestGolden_InstanceActions(t *testing.T) {
 		casesOf("instance-resume-not-running", exitcode.OrderFailed, []string{"instance", "resume", vmID, "--wait"},
 			both(completed, reads(down, down)), "table", "json"),
 		casesOf("instance-reboot-wait", 0, []string{"instance", "reboot", vmID, "--wait"}, both(completed, reads(up, up)), "table", "json"),
-		casesOf("instance-reboot-failed-but-running", 0, []string{"instance", "reboot", vmID, "--wait"}, both(failed, reads(up, up)), "table"),
+		casesOf("instance-reboot-failed-but-running", exitcode.OrderFailed, []string{"instance", "reboot", vmID, "--wait"}, both(failed, reads(up, up)), "table", "json"),
 	))
 }
 

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -79,10 +80,12 @@ Preset; -o name the preset ids. Needs READ.`,
 					fmt.Sprint(p.VersionNo), string(p.VersionStatus), scopeText(p)})
 				names = append(names, p.PresetId.String())
 			}
-			return a.render(output.View{
+			err = a.render(output.View{
 				Data:    output.NewList(pg.Content, pg.Number, pg.Size, int64(pg.TotalElements)),
 				Headers: []string{"ID", "KEY", "TYPE", "NAME", "VERSION", "STATUS", "SCOPE"}, Rows: rows, Names: names,
 			})
+			a.listHint(len(pg.Content), pg.Number, pg.Size, int64(pg.TotalElements))
+			return err
 		},
 	}
 	f.bind(cmd)
@@ -195,7 +198,7 @@ nodeVersionId. Needs MANAGE.
 			}
 			p, err := c.Presets().Create(cmd.Context(), req, emma.WithIdempotencyKey(a.newID()))
 			if err != nil {
-				return err
+				return presetCreateFailed(err, req.PresetKey)
 			}
 			return a.render(presetView(p))
 		},
@@ -203,6 +206,18 @@ nodeVersionId. Needs MANAGE.
 	cmd.Flags().StringVarP(&file, "file", "f", "", "preset file, YAML or JSON (- for stdin)")
 	_ = cmd.MarkFlagRequired("file")
 	return cmd
+}
+
+// presetCreateFailed adds to a preset create whose outcome is unknown the
+// presetKey and how to recover: the preset may exist, and running create
+// again meets the permanent presetKey uniqueness (409), so look first.
+func presetCreateFailed(err error, presetKey string) error {
+	var placement *emma.PlacementError
+	if !errors.As(err, &placement) {
+		return err
+	}
+	return &exitcode.Annotated{Err: err, Extra: map[string]any{"presetKey": presetKey},
+		Note: fmt.Sprintf("the preset may have been saved: check `emma preset list --key %s` and compare it with your file; do not run create again blindly", presetKey)}
 }
 
 // readPreset reads a preset file into the SDK's request, strictly, and
@@ -221,6 +236,9 @@ func (a *App) readPreset(file string) (emma.PresetRequest, error) {
 	}
 	doc, err := planfile.ParseDocument(data, "preset file")
 	if err != nil {
+		return req, exitcode.Usagef("%v", err)
+	}
+	if err := planfile.CheckKeys(doc, req, "preset file"); err != nil {
 		return req, exitcode.Usagef("%v", err)
 	}
 	raw, err := json.Marshal(doc)
@@ -336,7 +354,7 @@ without a terminal pass --yes. Needs MANAGE.`,
 				return err
 			}
 			if err := c.Presets().Delete(cmd.Context(), id); err != nil {
-				return err
+				return deleteOutcome(err, "preset", id)
 			}
 			return a.render(output.View{
 				Data: PresetDeleted{PresetID: id, Deleted: true},

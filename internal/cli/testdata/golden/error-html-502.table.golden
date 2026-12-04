@@ -1,0 +1,4 @@
+exit: 5
+--- stdout
+--- stderr
+Error: emma: GET /external/v2/products: HTTP 502 UNKNOWN: 502 Bad Gateway (the API gave no usable answer; nothing was written, so retrying is safe)

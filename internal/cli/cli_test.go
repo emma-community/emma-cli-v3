@@ -217,3 +217,37 @@ func TestRun(t *testing.T) {
 		t.Errorf("code %d, out %q", code, out.String())
 	}
 }
+
+// TestHTMLGatewayError (CLI-1 AC2): an HTML error page from a proxy in front
+// of the API, or a 200 that is not JSON, is exit 5 "retrying is safe", with a
+// bounded preview of the body, not a usage error.
+func TestHTMLGatewayError(t *testing.T) {
+	const page = "<html><body><h1>502 Bad Gateway</h1></body></html>"
+	for _, f := range []struct{ format, suffix string }{{"table", "table"}, {"json", "json"}} {
+		h, gw := commerce(t)
+		gw.On("GET", "/v2/products", testutil.Reply(502, page))
+		r := h.run("product", "list", "-o", f.format)
+		if r.code != exitcode.Unknown {
+			t.Fatalf("%s: exit %d, want 5: %s", f.format, r.code, r.err)
+		}
+		golden(t, "error-html-502."+f.suffix, r)
+	}
+	h, gw := commerce(t)
+	gw.On("GET", "/v2/products", testutil.Reply(200, page))
+	r := h.run("product", "list", "-o", "json")
+	rep := parseReport(t, r.err)
+	if r.code != exitcode.Unknown || rep.Code != "NO_USABLE_ANSWER" || !strings.Contains(rep.Error, "retrying is safe") {
+		t.Errorf("an unreadable 200: exit %d, report %+v", r.code, rep)
+	}
+	// A 429 is "try later" and says how long.
+	h, gw = commerce(t)
+	gw.On("GET", "/v2/products", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "7")
+		testutil.Reply(429, `{"code":"TOO_MANY_REQUESTS","message":"slow down"}`)(w, r)
+	})
+	r = h.run("product", "list", "-o", "json")
+	rep = parseReport(t, r.err)
+	if r.code != exitcode.Unknown || rep.Details["retryAfterSeconds"] != float64(7) {
+		t.Errorf("a 429: exit %d, report %+v", r.code, rep)
+	}
+}

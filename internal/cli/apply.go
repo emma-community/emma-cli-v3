@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
 	emma "github.com/emma-community/emma-go-sdk-v3"
@@ -66,7 +67,7 @@ func (a *App) apply(cmd *cobra.Command, f applyFlags) error {
 	}
 	plan, err := c.Plans().Create(ctx, planfile.PlanRequest(req))
 	if err != nil {
-		return err
+		return planCreateFailed(err)
 	}
 	token, err := orderable(plan)
 	if err != nil {
@@ -77,7 +78,7 @@ func (a *App) apply(cmd *cobra.Command, f applyFlags) error {
 	if err := a.IO.Confirm(a.yes, orderQuestion(plan)); err != nil {
 		return a.dropPlan(c, plan, err)
 	}
-	return a.order(cmd, c, plan.PlanId, plan, token, f.waitFlags)
+	return a.order(cmd, c, plan.PlanId, plan, token, uuid.Nil, f.waitFlags)
 }
 
 // dropPlan deletes a plan apply saved but will not order, and returns
@@ -87,7 +88,7 @@ func (a *App) dropPlan(c *emma.Client, p *emma.Plan, cause error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := c.Plans().Delete(ctx, p.PlanId); err != nil {
-		return errors.Join(cause, fmt.Errorf("the plan apply saved was not deleted (emma plan delete %s): %w", p.PlanId, err))
+		return errors.Join(cause, fmt.Errorf("the plan apply saved was not deleted (emma plan delete %s): %w", p.PlanId, deleteOutcome(err, "plan", p.PlanId)))
 	}
 	if !a.format.Structured() {
 		_, _ = fmt.Fprintf(a.IO.Err, "Deleted plan %s, which apply had saved.\n", p.PlanId)

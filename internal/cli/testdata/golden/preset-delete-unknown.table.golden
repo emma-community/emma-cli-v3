@@ -1,0 +1,4 @@
+exit: 5
+--- stdout
+--- stderr
+Error: emma: DELETE /external/v2/presets/00000000-0000-4000-8000-00000000010e: HTTP 503 UNAVAILABLE: broker unavailable: the delete may have been processed: check with `emma preset get 00000000-0000-4000-8000-00000000010e` (404 means it is gone); running `emma preset delete 00000000-0000-4000-8000-00000000010e` again is harmless (404 when it is done)

@@ -2,8 +2,10 @@ exit: 5
 --- stdout
 --- stderr
 {
-  "error": "emma: GET /external/v2/companies/11111111-1111-4111-8111-111111111111/project-groups/22222222-2222-4222-8222-222222222222/projects/33333333-3333-4333-8333-333333333333/orders/00000000-0000-4000-8000-000000000109: HTTP 503 UNAVAILABLE: order fulfilment unavailable",
+  "error": "emma: GET /external/v2/companies/11111111-1111-4111-8111-111111111111/project-groups/22222222-2222-4222-8222-222222222222/projects/33333333-3333-4333-8333-333333333333/orders/00000000-0000-4000-8000-000000000109: HTTP 503 UNAVAILABLE: order fulfilment unavailable: order 00000000-0000-4000-8000-000000000109 was placed, so do not order again: follow it with `emma order wait 00000000-0000-4000-8000-000000000109` or `emma order get 00000000-0000-4000-8000-000000000109`",
   "status": 503,
   "code": "UNAVAILABLE",
-  "details": null
+  "details": {
+    "orderId": "00000000-0000-4000-8000-000000000109"
+  }
 }

@@ -7,3 +7,4 @@ ID                                     NAME                                     
 00000000-0000-4000-8000-000000000106   retest-1126b-hetzner                         completed   DONE        create   PLAN        2026-11-26T21:37:43Z
 00000000-0000-4000-8000-000000000108   Delete network-misty-birch and 4 more        completed   DONE        delete   INVENTORY   2026-11-26T14:36:38Z
 --- stderr
+Showing 5 of 102 (page 0): use --page and --size to see more.

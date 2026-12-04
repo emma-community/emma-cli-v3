@@ -3,9 +3,59 @@
 All notable changes to the emma CLI v3. Versions follow
 [Semantic Versioning](https://semver.org/); until the v3 rehearsal passes,
 releases are pre-releases and any of them may change commands or output. The
-exit codes are a contract from the first release.
+exit codes may change before 1.0; each change is listed under Behaviour changes.
 
-## Unreleased
+## v0.1.0-rc.2 (2026-12-04)
+
+Behaviour changes:
+
+- From `emma-go-sdk-v3` v0.2.0: a plain `http://` API URL (`--api-url` or
+  `EMMA_API_URL`) is a usage error (exit 1) unless the host is loopback, and
+  so is a URL with a query, fragment or user info; redirects are refused, so
+  a token or secret is never sent to another host; the SDK's client has
+  default timeouts (10 s dial, 10 s TLS, 120 s response headers, 300 s per
+  exchange); an answer the SDK cannot read after a write exits 5 with the
+  idempotency key.
+- Exit codes: Ctrl-C or SIGTERM before anything was written exits 130 or 143
+  (`INTERRUPTED`, "nothing was ordered"); while waiting for a placed order it
+  exits 4 with the order id; while a write may be in flight it exits 5 with the
+  idempotency key. An order stuck in `accept_failed` for more than 3 minutes
+  exits 4 (`ORDER_ACCEPT_STALLED`) instead of 3. An unreadable API answer, an
+  HTML error page, 408, 425 and 429, and a token call that timed out exit 5
+  (`NO_USABLE_ANSWER` when nothing was written) instead of 1 or 6. Errors
+  carry `retryAfterSeconds` and a short `bodyPreview`.
+- Recovery: an exit 5 from `plan order`, `apply`, `plan create` or
+  `preset create` reports `planId`, `projectionToken`, `presetKey` and the
+  recipe. `plan order` and `instance pause|resume|reboot|delete` accept
+  `--idempotency-key`; with a key `plan order` sends one order and never
+  re-asks about a changed plan.
+
+- One scalar rule for `--set` and unquoted values in plan and preset files: a
+  plain value is a number only if it reads back as the same text, so `007`,
+  `1.10`, `0644`, `1e3` and `+5` stay strings; `true`/`false` are booleans
+  and `null` is null. A file that is valid JSON is read as JSON.
+- Plan and preset files: a second YAML document, a null or empty
+  `ephemeralId` or `operationType`, and field names that differ only in case
+  are refused (exit 1).
+- A day-2 command (`instance pause` and the like) retries a failed instance
+  read inside the settle window, and Ctrl-C while settling exits 4 with the
+  order id and "do not order again".
+- The default config directory is tightened to 0700 when it is wider; a
+  directory chosen with `--config` only gets a warning when others can write
+  it.
+- `emma instance reboot --wait` with a failed order now exits 3
+  (`ORDER_FAILED`, `details.state` the state read) even when the instance
+  reads POWERED_ON, which a reboot starts from; pause and resume keep the
+  reached-target warning.
+- A table list that shows fewer rows than the total prints a hint on stderr.
+- Internal: the unused `internal/poller` package is removed.
+
+Additions:
+
+- SIGTERM is handled like Ctrl-C (exit 4 while waiting).
+- CI: tests on Linux, macOS and Windows, a 90% coverage gate, actionlint,
+  govulncheck, pinned actions, Dependabot, and an SPDX SBOM per release
+  archive; gosec is enabled.
 
 - `emma product template` prints the whole topology of a product: after the
   product's line, a line for every product the platform says it needs (the
@@ -38,8 +88,9 @@ exit codes are a contract from the first release.
   per place, its cheapest then the other machines sold there, each its own
   row with the place repeated, every row ranked by price. `-o name` keeps
   `PROVIDER DATACENTRE TYPE` per row.
-- On `emma-go-sdk-v3` v0.1.1 (broker spec v0.2.1). The provider account
-  lookup is the SDK's `Client.ProviderAccounts`: it now probes every
+- On `emma-go-sdk-v3` v0.2.0 (broker spec v0.2.3, catalog spec v0.9.3).
+  `go.mod` names `toolchain go1.26.11`, so a source build fetches that Go
+  release unless `GOTOOLCHAIN=local`. The provider account lookup is the SDK's `Client.ProviderAccounts`: it now probes every
   orderable connector, also those that need no account (whose row still
   says `(none needed)`), and `product template`'s account fill reads the
   orderable providers first. The price request's candidates are the SDK's
