@@ -426,7 +426,7 @@ Results go to stdout; errors and notes go to stderr. Under `-o json` (and
 
 `status` is the HTTP status (`null` without an API answer), `code` the API's
 error code or the CLI's (`USAGE`, `AUTH`, `TIMEOUT`, `OUTCOME_UNKNOWN`,
-`ORDER_FAILED`), `details` the API's details verbatim.
+`ORDER_FAILED`), `details` the API's details verbatim. An order that ends `partial_failure` exits 3 like a failed one (`details.status` tells them apart, `details.orderId` names it), and its message says that some products may be running and billed, so do not order again.
 
 ## Exit codes
 
