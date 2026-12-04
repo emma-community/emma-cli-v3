@@ -2,8 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,16 +11,14 @@ import (
 
 const partialHint = "some products of the order may be running and billed: do not order again; check with `emma order get "
 
-// withStatus is the failed order fixture with its status replaced.
+// withStatus is the embedded order fixture with its "failed" status replaced.
 func withStatus(t *testing.T, fixture, status string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "testutil", "testdata", fixture))
-	if err != nil {
-		t.Fatal(err)
-	}
+	b := testutil.Fixture(fixture)
 	return strings.Replace(string(b), `"status": "failed"`, `"status": "`+status+`"`, 1)
 }
 
+// terminalOrder is order-status-failed.json with its status replaced.
 func terminalOrder(t *testing.T, status string) string {
 	t.Helper()
 	return withStatus(t, "order-status-failed.json", status)
