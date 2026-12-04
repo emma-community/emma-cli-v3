@@ -5,6 +5,21 @@ All notable changes to the emma CLI v3. Versions follow
 releases are pre-releases and any of them may change commands or output. The
 exit codes may change before 1.0; each change is listed under Behaviour changes.
 
+## v0.1.0-rc.4 (2026-12-04)
+
+Behaviour changes:
+
+- From `emma-go-sdk-v3` v0.2.1: when the answer to `emma preset create` is lost
+  on a reused connection and Go's HTTP client sends the request again on its
+  own, the create now exits 0 with the preset it made; before, it exited 2
+  "already exists" for its own preset. If the preset found under the key may be
+  someone else's, it exits 5 with the preset key instead.
+- Also from `emma-go-sdk-v3` v0.2.1, after such a resend: `emma plan create`
+  waits out its own `ERR_PLAN_IN_PROGRESS` instead of exiting 2, and an order
+  that meets `ERR_TARGET_BUSY` exits 5 with the idempotency key (the first send
+  may have placed it) instead of 2. A resent request answered 408, 425, 429,
+  401 or 403 is sent once more with the same key.
+
 ## v0.1.0-rc.3 (2026-12-04)
 
 Behaviour changes:

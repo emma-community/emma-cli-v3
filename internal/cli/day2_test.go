@@ -777,6 +777,31 @@ func TestPresetCreate_ReplayRecoveredExits0(t *testing.T) {
 	}
 }
 
+// hangUp closes the connection without an answer, as a proxy that loses it.
+func hangUp(w http.ResponseWriter, _ *http.Request) {
+	if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+		_ = conn.Close()
+	}
+}
+
+// TestPresetCreate_TransportResendRecoveredExits0: the answer to the first
+// create is lost on a reused connection and net/http sends the POST again on
+// its own; that send meets the key the first one created. From
+// emma-go-sdk-v3 v0.2.1 the SDK settles it as a replay and finds the preset,
+// so the CLI succeeds (v0.2.0 exited 2 "already exists" for its own preset).
+func TestPresetCreate_TransportResendRecoveredExits0(t *testing.T) {
+	h, gw := commerce(t)
+	gw.On("POST", "/v2/presets", testutil.Sequence(hangUp, keyExists))
+	gw.On("GET", "/v2/presets", presetListOf(t, time.Now()))
+	r := h.run("preset", "create", "-f", "testdata/presets/network.yaml", "-o", "name")
+	if r.code != 0 || r.out != testutil.CreatedPresetID+"\n" {
+		t.Fatalf("exit %d, stdout %q: %s", r.code, r.out, r.err)
+	}
+	if n := len(gw.Requests("POST", "/v2/presets")); n != 2 {
+		t.Errorf("preset POSTs %d, want 2 (the lost send and the resend)", n)
+	}
+}
+
 // TestPresetCreate_LookupFailsExits5WithPresetKey (CLI-4 AC5): when the
 // lookup after the key conflict fails too, the error names the presetKey to
 // look for.
