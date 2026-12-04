@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"math"
 	"testing"
 	"time"
 
@@ -89,9 +88,11 @@ func TestLive_ProductTypes(t *testing.T) {
 	}
 }
 
-// TestLive_ProductCheapest prices the cheapest machine anywhere: Hetzner
-// hel1 cx23 (EUR 5.49 a month when researched), or a place tied with it
-// (AWS ap-south-1 t3a.micro, also 5.49, ranks first since 2026-12).
+// TestLive_ProductCheapest prices the cheapest machines anywhere. Which
+// place is cheapest is the price source's answer and changes over time
+// (Hetzner hel1 cx23 at EUR 5.49 until 2026-12, then AWS ap-south-1
+// t3a.micro at EUR 4.85), so the test checks the ranking, not the winner:
+// every row priced, in a currency, cheapest first.
 func TestLive_ProductCheapest(t *testing.T) {
 	_, env := liveCommerceEnv(t)
 	out, errOut, code := liveRunFor(t, 2*time.Minute, env, "product", "cheapest", "virtual-machine", "--limit", "3", "-o", "json")
@@ -106,34 +107,38 @@ func TestLive_ProductCheapest(t *testing.T) {
 	if len(cheapest.Items) == 0 {
 		t.Fatal("no variant")
 	}
+	if len(cheapest.Items) > 3 {
+		t.Errorf("%d rows, want at most 3 (--limit 3)", len(cheapest.Items))
+	}
 	for _, v := range cheapest.Items {
 		t.Logf("%s %s %s %s %s/%s: %.2f %s", v.ProviderCode, v.DataCenterName, v.ProviderComputeType, v.CPUType, v.CPUCount, v.RAMSizeMb,
 			v.MonthlyAmount, v.Currency)
 	}
 	t.Logf("%d places priced", cheapest.Total)
-	if !amongCheapest(cheapest.Items, "cx23") {
-		v := cheapest.Items[0]
-		t.Errorf("cheapest %s %s %s, want HETZNER hel1 cx23 or a place tied with it", v.ProviderCode, v.DataCenterName, v.ProviderComputeType)
+	if cheapest.Total < int64(len(cheapest.Items)) {
+		t.Errorf("total %d is below the %d rows shown", cheapest.Total, len(cheapest.Items))
 	}
+	checkRanked(t, cheapest.Items)
 }
 
-// amongCheapest reports whether HETZNER hel1 (as computeType, when not
-// empty) is one of the rows tied, to the cent, for the cheapest price.
-func amongCheapest(rows []lookup.Variant, computeType string) bool {
-	cents := func(v lookup.Variant) float64 { return math.Round(v.MonthlyAmount * 100) }
-	for _, v := range rows {
-		if cents(v) != cents(rows[0]) {
-			return false
+// checkRanked fails unless every row has a positive monthly price and a
+// currency, and no row is cheaper than the row before it.
+func checkRanked(t *testing.T, rows []lookup.Variant) {
+	t.Helper()
+	for i, v := range rows {
+		if v.MonthlyAmount <= 0 || v.Currency == "" {
+			t.Errorf("row %d (%s %s %s) is not priced: %v %q", i, v.ProviderCode, v.DataCenterName, v.ProviderComputeType,
+				v.MonthlyAmount, v.Currency)
 		}
-		if v.ProviderCode == "HETZNER" && v.DataCenterName == "hel1" && (computeType == "" || v.ProviderComputeType == computeType) {
-			return true
+		if i > 0 && v.MonthlyAmount < rows[i-1].MonthlyAmount {
+			t.Errorf("row %d is cheaper than the row before it", i)
 		}
 	}
-	return false
 }
 
 // TestLive_ProductCheapestPerPlace lists up to three machines per place,
-// ranked by price: Hetzner hel1 is still among the cheapest; how many
+// ranked by price, at every place (--limit 0): Hetzner hel1, where the
+// project has its provider account, is among the places; how many
 // machines dev answers there is logged, not asserted (the price source
 // decides).
 func TestLive_ProductCheapestPerPlace(t *testing.T) {
@@ -151,14 +156,11 @@ func TestLive_ProductCheapestPerPlace(t *testing.T) {
 	}
 	hel1 := [2]string{"HETZNER", "hel1"}
 	perPlace := map[[2]string]int{}
-	for i, v := range cheapest.Items {
+	for _, v := range cheapest.Items {
 		k := [2]string{v.ProviderCode, v.DataCenterName}
 		perPlace[k]++
 		if perPlace[k] > 3 {
 			t.Errorf("%s %s: more than 3 machines", v.ProviderCode, v.DataCenterName)
-		}
-		if i > 0 && v.MonthlyAmount < cheapest.Items[i-1].MonthlyAmount {
-			t.Errorf("row %d is cheaper than the row before it", i)
 		}
 		if k == hel1 {
 			t.Logf("%s %s %s %s %s/%s: %.2f %s", v.ProviderCode, v.DataCenterName, v.ProviderComputeType, v.CPUType, v.CPUCount, v.RAMSizeMb,
@@ -167,7 +169,8 @@ func TestLive_ProductCheapestPerPlace(t *testing.T) {
 	}
 	t.Logf("%d rows at %d places; %d machine(s) at HETZNER hel1; first row %s %s %s", len(cheapest.Items), len(perPlace), perPlace[hel1],
 		cheapest.Items[0].ProviderCode, cheapest.Items[0].DataCenterName, cheapest.Items[0].ProviderComputeType)
-	if !amongCheapest(cheapest.Items, "") {
-		t.Errorf("HETZNER hel1 is not among the cheapest rows")
+	checkRanked(t, cheapest.Items)
+	if perPlace[hel1] == 0 {
+		t.Errorf("HETZNER hel1 is not among the places")
 	}
 }
