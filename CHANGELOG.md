@@ -5,6 +5,16 @@ All notable changes to the emma CLI v3. Versions follow
 releases are pre-releases and any of them may change commands or output. The
 exit codes may change before 1.0; each change is listed under Behaviour changes.
 
+## Unreleased
+
+Behaviour changes:
+
+- An order that ends `partial_failure` still exits 3 with `ORDER_FAILED`, but its
+  message now says that some products may be running and billed, so do not
+  order again, and to check with `emma order get <id>` and `emma instance list`;
+  `details.status` and `details.orderId` name the status and the order. A
+  full failure reads as before.
+
 ## v0.1.0-rc.2 (2026-12-04)
 
 Behaviour changes:

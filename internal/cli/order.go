@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -193,8 +194,10 @@ func (a *App) WaitOrder(ctx context.Context, c *emma.Client, id uuid.UUID, timeo
 	}
 	follow := fmt.Sprintf("follow it with `emma order wait %s` or `emma order get %s`", id, id)
 	switch {
-	case err == nil, errors.Is(err, emma.ErrOrderFailed):
-		return st, err
+	case err == nil:
+		return st, nil
+	case errors.Is(err, emma.ErrOrderFailed):
+		return st, partialFailureNote(err, id)
 	case errors.Is(err, emma.ErrAcceptStalled):
 		return st, &exitcode.PendingError{
 			Code: exitcode.CodeAcceptStalled, Err: err,
@@ -215,6 +218,19 @@ func (a *App) WaitOrder(ctx context.Context, c *emma.Client, id uuid.UUID, timeo
 	// answer), not on the order: it was placed.
 	return st, &exitcode.Annotated{Err: err, Placed: true, Extra: map[string]any{"orderId": id},
 		Note: fmt.Sprintf("order %s was placed, so do not order again: %s", id, follow)}
+}
+
+// partialFailureNote says, on an order that ended partial_failure, that some
+// of its products may be running and billed, so that nobody orders again. The
+// exit code, the code ORDER_FAILED and the details stay those of any failed
+// order; any other failure is returned as it is.
+func partialFailureNote(err error, id uuid.UUID) error {
+	var failed *emma.OrderFailedError
+	if !errors.As(err, &failed) || failed.Order == nil || !strings.EqualFold(failed.Order.Status, "PARTIAL_FAILURE") {
+		return err
+	}
+	return &exitcode.Annotated{Err: err, Note: fmt.Sprintf(
+		"some products of the order may be running and billed: do not order again; check with `emma order get %s` and `emma instance list`", id)}
 }
 
 // replayable adds to a placement error the plan id and projection token,
