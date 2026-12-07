@@ -104,3 +104,14 @@ homebrew_casks:
     license: MIT
     skip_upload: auto
     commit_msg_template: "Cask emma {{ .Tag }}"
+    # The binaries are not notarized and Homebrew downloads them with the
+    # quarantine flag set, so Gatekeeper kills `emma` on first run ("Apple
+    # could not verify"). Clear the flag after install. postflight_steps is
+    # Homebrew's install-steps DSL, which expands {{staged_path}} itself; the
+    # outer template keeps GoReleaser from reading it.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ "{{staged_path}}" }}/emma"], must_succeed: false
+          end

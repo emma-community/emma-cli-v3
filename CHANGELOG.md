@@ -7,6 +7,11 @@ exit codes may change before 1.0; each change is listed under Behaviour changes.
 
 ## Unreleased
 
+- Homebrew on macOS: the cask clears the quarantine flag after install. With
+  v0.1.0, Gatekeeper killed `emma` on first run ("Apple could not verify").
+
+## v0.1.0 (2026-12-07)
+
 - Homebrew: `brew install emma-community/tap/emma`. Release tags (not
   pre-releases) push the cask to `emma-community/homebrew-tap`.
 - The repository is public. The SDK stays private, so building from source
