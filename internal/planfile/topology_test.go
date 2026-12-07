@@ -403,3 +403,20 @@ func TestFile_Set(t *testing.T) {
 		}
 	}
 }
+
+// TestLink_StatedFromBothEnds: the platform may give one edge as an edge of
+// the child line and as a dependent link of the parent (DigitalOcean's
+// sg-rule-ssh and security-group); the file states it once, or the plan is
+// refused with ERR_VALIDATION.
+func TestLink_StatedFromBothEnds(t *testing.T) {
+	sg, rule, vm := uuid.New(), uuid.New(), uuid.New()
+	f := &File{Products: []Line{{ProductKey: "security-group"}, {ProductKey: "sg-rule-ssh"}, {ProductKey: "virtual-machine"}},
+		meta: []lineMeta{{id: sg}, {id: rule}, {id: vm}}}
+	f.link(rule, Link{Side: "TO", CounterpartEphemeralID: sg.String()})
+	f.link(sg, Link{Side: "FROM", CounterpartEphemeralID: rule.String()}) // the same edge, from the other end
+	f.link(vm, Link{Side: "FROM", CounterpartEphemeralID: rule.String()}) // another edge
+	f.link(rule, Link{Side: "TO", CounterpartEphemeralID: sg.String()})   // a repeat
+	if got, want := shape(f), "security-group[] sg-rule-ssh[TO security-group] virtual-machine[FROM sg-rule-ssh]"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}

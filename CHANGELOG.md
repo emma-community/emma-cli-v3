@@ -21,6 +21,10 @@ exit codes may change before 1.0; each change is listed under Behaviour changes.
   before, it wrote the lower-cased code (`do`, `emma`) and the platform
   refused the template with HTTP 422 `ERR_CONFIGURATION_DRIFT`. If that read
   fails, the lower-cased code is used as before.
+- A template states each link once. The platform may give one edge from both
+  ends (DigitalOcean: each `sg-rule-*` line's edge to its security group, and
+  the security group's dependent link to the rule); the file held both, and
+  `plan check` refused it with HTTP 400 `ERR_VALIDATION` and no message.
 - `instance list` shows AGE (`23h`, `3d`) instead of the full CREATED time and
   cuts NAME at 32 characters; `-o json` and `instance get` keep both whole.
 - The `Open attributes` line of `plan check`, `plan create` and `apply` names

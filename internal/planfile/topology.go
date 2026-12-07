@@ -441,12 +441,30 @@ func (f *File) link(holder uuid.UUID, l Link) {
 	if i < 0 {
 		return
 	}
-	if l.CounterpartEphemeralID != "" && f.index(uuid.MustParse(l.CounterpartEphemeralID)) < 0 {
-		return
+	if l.CounterpartEphemeralID != "" {
+		j := f.index(uuid.MustParse(l.CounterpartEphemeralID))
+		if j < 0 {
+			return
+		}
+		// The platform may state one edge from both ends: an edge of the
+		// child line (role PARENT) and a dependent link of the parent (role
+		// CHILD). Stated twice, the plan is refused (ERR_VALIDATION).
+		reverse := Link{Side: opposite(l.Side), CounterpartEphemeralID: holder.String()}
+		if slices.Contains(f.Products[j].Links, reverse) {
+			return
+		}
 	}
 	if !slices.Contains(f.Products[i].Links, l) {
 		f.Products[i].Links = append(f.Products[i].Links, l)
 	}
+}
+
+// opposite is the other end's side of a link: FROM for TO, TO for FROM.
+func opposite(side string) string {
+	if side == string(broker.LinkSideFROM) {
+		return string(broker.LinkSideTO)
+	}
+	return string(broker.LinkSideFROM)
 }
 
 // use replaces the line of product key with a link to instance: the lines
