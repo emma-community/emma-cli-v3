@@ -55,9 +55,9 @@ On Windows, unzip the archive and put `emma.exe` in a directory on `PATH`;
 check the archive with
 `Get-FileHash -Algorithm SHA256 emma_*.zip` against `checksums.txt`.
 
-The binaries are **not signed or notarized**. If macOS refuses to run `emma`
-because it cannot verify the developer (a downloaded archive, or an older
-Homebrew that still sets the quarantine flag), remove the flag:
+The binaries are **not signed or notarized**. The Homebrew cask clears the
+quarantine flag after install. If macOS refuses to run a downloaded `emma`
+("Apple could not verify…"), remove the flag yourself:
 
 ```sh
 xattr -d com.apple.quarantine "$(command -v emma)"
