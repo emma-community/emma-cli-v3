@@ -377,7 +377,11 @@ func TestTemplateTopologyRoundTrip(t *testing.T) {
 	if r := h.run(sets...); r.code != exitcode.Usage || !strings.Contains(r.err, "--set products[subnet].attributes.cidr=VALUE") {
 		t.Fatalf("cidr: %d %s", r.code, r.err)
 	}
-	if r := h.run(append(sets, "--set", "products[subnet].attributes.cidr=10.20.0.0/24")...); r.code != 0 {
+	sets = append(sets, "--set", "products[subnet].attributes.cidr=10.20.0.0/24")
+	if r := h.run(sets...); r.code != exitcode.Usage || !strings.Contains(r.err, "--set products[subnetwork].attributes.addressSpace=VALUE") {
+		t.Fatalf("addressSpace: %d %s", r.code, r.err)
+	}
+	if r := h.run(append(sets, "--set", "products[subnetwork].attributes.addressSpace=10.20.0.0/16")...); r.code != 0 {
 		t.Fatalf("check: %d %s", r.code, r.err)
 	}
 	reqs := gw.Requests("POST", "{scope}/deployment-plan-checks")

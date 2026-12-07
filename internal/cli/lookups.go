@@ -185,6 +185,23 @@ func requireKey(file *planfile.File, d *emma.ProductDetail) {
 	file.Require(attrCustomerKey, "string, the customerKey of one of the company's SSH keys (or drop it and set sshKeyId)")
 }
 
+// A subnetwork's address range: the platform calls it optional, with no
+// default.
+const (
+	keySubnetwork    = "subnetwork"
+	attrAddressSpace = "addressSpace"
+)
+
+// requireAddressSpace makes the addressSpace of every subnetwork line the
+// template creates a value the plan still needs. The platform's answers
+// leave it out and plan check accepts the plan, but Hetzner's connector
+// refuses a subnetwork without one ("invalid subnetwork", dev 2026-12-07),
+// after the order is placed. A subnetwork the plan links to instead
+// (--use, or one the platform found) is not a line and is left alone.
+func requireAddressSpace(file *planfile.File) {
+	file.RequireOn(keySubnetwork, attrAddressSpace, "string, a CIDR range that holds the subnet's cidr, for example 10.20.0.0/16")
+}
+
 // typeAttributes are what `product types` lists of a compute type: the
 // type and the shape it implies, where the product has them.
 var typeAttributes = []string{lookup.AttrComputeType, lookup.AttrCPUType, lookup.AttrCPUCount, lookup.AttrRAM}

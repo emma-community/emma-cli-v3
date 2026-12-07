@@ -60,6 +60,16 @@ func (f *File) Require(key, want string) {
 	f.Products[0].Attributes = append(f.Products[0].Attributes, Attr{key, placeholderPrefix + ": " + want + ">"})
 }
 
+// RequireOn makes key a value every line of productKey still needs when
+// the line has none, as [File.Require] does for the product's line.
+func (f *File) RequireOn(productKey, key, want string) {
+	for i := range f.Products {
+		if l := &f.Products[i]; l.ProductKey == productKey && !l.Attributes.has(key) {
+			l.Attributes = append(l.Attributes, Attr{key, placeholderPrefix + ": " + want + ">"})
+		}
+	}
+}
+
 // Fill sets key on every line where it is a placeholder to v, which came
 // from from.
 func (f *File) Fill(key string, v any, from string) {
