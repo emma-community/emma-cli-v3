@@ -67,6 +67,7 @@ products:
       dataCenterName: af-south-1
       name: virtual-machine-a1b2c3-subnetwork
       connectorName: aws
+      addressSpace: '<required: string, a CIDR range that holds the subnet''s cidr, for example 10.20.0.0/16>'
   - productKey: network
     operationType: CREATE
     ephemeralId: 00000000-0000-4000-8000-000000000709

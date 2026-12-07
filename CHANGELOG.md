@@ -18,6 +18,9 @@ Behaviour changes:
   `customerKey` placeholder unless `--set` names `customerKey` or `sshKeyId`.
   The platform refuses a machine without one (`MISSING_PRODUCT_ATTRIBUTE`),
   which before showed up only at plan check.
+- `emma product template`: every `subnetwork` line it creates now has an
+  `addressSpace` placeholder. Plan check accepts a subnetwork without one,
+  but Hetzner refuses it after the order is placed ("invalid subnetwork").
 
 Other changes:
 

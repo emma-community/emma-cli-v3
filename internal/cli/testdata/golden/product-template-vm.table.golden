@@ -7,7 +7,7 @@ exit: 0
 #   products[1]  volume                   created with products[0]; open: providerDiskType
 #   products[2]  security-group           needed by products[0]
 #   products[3]  subnet                   needed by products[0]; open: cidr
-#   products[4]  subnetwork               needed by products[3]; open: dataCenterName
+#   products[4]  subnetwork               needed by products[3]; open: dataCenterName, addressSpace
 #   products[5]  network                  needed by products[3], products[4]
 #   products[6]  sg-rule-emma-management  created with products[2]
 
@@ -87,6 +87,7 @@ products:
       dataCenterName: '<required: string>' # string, required
       name: virtual-machine-a1b2c3-subnetwork # string, required, max 255 chars
       connectorName: aws # string, required; from the platform (edge binding)
+      addressSpace: '<required: string, a CIDR range that holds the subnet''s cidr, for example 10.20.0.0/16>' # string
   - productKey: network
     operationType: CREATE
     ephemeralId: 00000000-0000-4000-8000-000000000709

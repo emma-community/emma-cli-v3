@@ -381,7 +381,9 @@ Each value is filled, in this order, from:
      and apply refuse to send until it is replaced.
 A product that takes an SSH key (customerKey) gets a placeholder for it
 unless --set names customerKey or sshKeyId: the platform refuses a machine
-without one.
+without one. Every subnetwork line the template creates gets an
+addressSpace placeholder: plan check accepts a subnetwork without one, but
+Hetzner refuses it once ordered.
 Without --provider and --location nothing is placed. Optional attributes are
 left out; the table output lists the product's in its head comment.
 
@@ -466,6 +468,7 @@ func (a *App) template(cmd *cobra.Command, key string, f templateFlags) error {
 		return err
 	}
 	requireKey(file, d)
+	requireAddressSpace(file)
 	for _, s := range f.sets {
 		if _, err := file.Set(s, false); err != nil {
 			return exitcode.Usagef("%v", err)
