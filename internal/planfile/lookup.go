@@ -35,6 +35,31 @@ func (f *File) Unanswered(key string) bool {
 	return false
 }
 
+// Given reports whether --set gave the product line's key its value.
+func (f *File) Given(key string) bool { return f.meta[0].filled[key] == "--set" }
+
+// SetRoot sets key on the product line to v, which came from from, adding
+// it when the line lacks it.
+func (f *File) SetRoot(key string, v any, from string) {
+	attrs := &f.Products[0].Attributes
+	if i := slices.IndexFunc(*attrs, func(a Attr) bool { return a.Key == key }); i >= 0 {
+		(*attrs)[i].Value = v
+	} else {
+		*attrs = append(*attrs, Attr{key, v})
+	}
+	f.meta[0].filled[key] = from
+}
+
+// Require makes key a value the product line still needs when it has
+// none: a placeholder that says what it wants, which plan check, plan
+// create and apply refuse to send. A value already there is kept.
+func (f *File) Require(key, want string) {
+	if f.Products[0].Attributes.has(key) {
+		return
+	}
+	f.Products[0].Attributes = append(f.Products[0].Attributes, Attr{key, placeholderPrefix + ": " + want + ">"})
+}
+
 // Fill sets key on every line where it is a placeholder to v, which came
 // from from.
 func (f *File) Fill(key string, v any, from string) {

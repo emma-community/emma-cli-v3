@@ -3,7 +3,7 @@ exit: 0
 # Plan file: 7 CREATE lines: product "virtual-machine" (Virtual Machine) and what the platform
 # says it needs: the products created with it and its prerequisites, linked.
 
-#   products[0]  virtual-machine          the product asked for; open: cpuCount, ramSizeMb, providerComputeType
+#   products[0]  virtual-machine          the product asked for; open: cpuCount, ramSizeMb, providerComputeType, customerKey
 #   products[1]  volume                   created with products[0]; open: providerDiskType
 #   products[2]  security-group           needed by products[0]
 #   products[3]  subnet                   needed by products[0]; open: cidr
@@ -46,6 +46,7 @@ products:
       cpuCount: '<required: integer>' # integer, required, 1..64
       ramSizeMb: '<required: integer>' # integer, required
       providerComputeType: '<required: string>' # string, required
+      customerKey: '<required: string, the customerKey of one of the company''s SSH keys (or drop it and set sshKeyId)>' # string
   - productKey: volume
     operationType: CREATE
     ephemeralId: 00000000-0000-4000-8000-000000000700

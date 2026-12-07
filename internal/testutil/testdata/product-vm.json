@@ -115,6 +115,13 @@
    "isMandatory": false,
    "isPriceDefining": false,
    "valueType": "list"
+  },
+  {
+   "attributeKey": "customerKey",
+   "displayName": "Customer Key",
+   "isMandatory": false,
+   "isPriceDefining": false,
+   "valueType": "string"
   }
  ],
  "description": "Provider-agnostic virtual machine product (test fixture, a subset of the attributes).",

@@ -108,6 +108,83 @@ func (a *App) fillAccount(cmd *cobra.Command, c *emma.Client, file *planfile.Fil
 	return nil
 }
 
+// shapePageSize bounds the rows fillShape reads of one compute type: one
+// is usual, and more than a page of them cannot be told to agree.
+const shapePageSize = 20
+
+// fillShape gives the template's product line the values its compute type
+// fixes (cpuType, cpuCount, ramSizeMb) that --set did not give, read from
+// the type's rows at loc as `emma product types` lists them. Without it a
+// SHARED-only type such as Hetzner's cx23 keeps the product's default
+// cpuType, STANDARD, and the plan cannot be priced. A value the rows do not
+// agree on stays as it was. It does nothing unless the plan is placed and
+// the line names its compute type.
+func (a *App) fillShape(cmd *cobra.Command, c *emma.Client, file *planfile.File, d *emma.ProductDetail, loc *emma.Location) error {
+	ct, ok := file.Value(lookup.AttrComputeType)
+	if !ok || loc == nil {
+		return nil
+	}
+	var keys []string // the catalogue refuses a column that is also selected
+	for _, k := range typeAttributes {
+		if k != lookup.AttrComputeType && planfile.HasAttribute(d, k) {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	line := file.RootID()
+	sel := []broker.KeyedAttributeValue{
+		{AttributeKey: "providerCode", EphemeralId: line, Value: loc.ProviderCode},
+		{AttributeKey: lookup.AttrDataCenter, EphemeralId: line, Value: loc.Code},
+		{AttributeKey: lookup.AttrComputeType, EphemeralId: line, Value: ct},
+	}
+	pg, rows, err := a.combinations(cmd, c, d.ProductKey, keys, line, sel, emma.PageRequest{Size: shapePageSize})
+	if err != nil {
+		return err
+	}
+	if pg.TotalElements > len(rows) {
+		return nil
+	}
+	if len(rows) == 0 {
+		return exitcode.Usagef("%s %v is not sold at %s/%s: emma product types %s --provider %s --location %s lists the ones that are",
+			lookup.AttrComputeType, ct, loc.ProviderCode, loc.Code, d.ProductKey, loc.ProviderCode, loc.Code)
+	}
+	for i, k := range keys {
+		agree := !file.Given(k) && rows[0][i] != ""
+		for _, r := range rows[1:] {
+			agree = agree && r[i] == rows[0][i]
+		}
+		for _, v := range pg.Content[0].Values {
+			if agree && v.AttributeKey == k {
+				file.SetRoot(k, v.Value, "emma product types")
+			}
+		}
+	}
+	return nil
+}
+
+// Key attributes of a machine: customerKey is the CKM id of one of the
+// company's SSH keys; sshKeyId is the same key's /v1/ssh-keys id, which an
+// order may name it by instead.
+const (
+	attrCustomerKey = "customerKey"
+	attrSSHKeyID    = "sshKeyId"
+)
+
+// requireKey makes the template's SSH key a value the plan still needs
+// when the product takes one and --set gave neither customerKey nor
+// sshKeyId. The platform's configuration answer calls customerKey optional,
+// but the catalogue refuses a machine without one
+// (MISSING_PRODUCT_ATTRIBUTE, dev 2026-12-07), so the template asks for it
+// rather than leave it to plan check.
+func requireKey(file *planfile.File, d *emma.ProductDetail) {
+	if !planfile.HasAttribute(d, attrCustomerKey) || file.Given(attrCustomerKey) || file.Given(attrSSHKeyID) {
+		return
+	}
+	file.Require(attrCustomerKey, "string, the customerKey of one of the company's SSH keys (or drop it and set sshKeyId)")
+}
+
 // typeAttributes are what `product types` lists of a compute type: the
 // type and the shape it implies, where the product has them.
 var typeAttributes = []string{lookup.AttrComputeType, lookup.AttrCPUType, lookup.AttrCPUCount, lookup.AttrRAM}
