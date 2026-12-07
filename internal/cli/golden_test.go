@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -371,6 +372,7 @@ func TestTemplateTopologyRoundTrip(t *testing.T) {
 		"--set", "products[*].attributes.providerAccountId=acc-1",
 		"--set", "products[virtual-machine].attributes.cpuCount=2", "--set", "products[virtual-machine].attributes.ramSizeMb=4096",
 		"--set", "products[virtual-machine].attributes.providerComputeType=t3.medium",
+		"--set", `products[virtual-machine].attributes.customerKey="7"`,
 		"--set", "products[volume].attributes.providerDiskType=SSD", "--set", "products[volume].attributes.sizeGb=40"}
 	if r := h.run(sets...); r.code != exitcode.Usage || !strings.Contains(r.err, "--set products[subnet].attributes.cidr=VALUE") {
 		t.Fatalf("cidr: %d %s", r.code, r.err)
@@ -414,6 +416,86 @@ func TestTemplateTopologyRoundTrip(t *testing.T) {
 	if len(cfg) != 1 || len(prq) != 1 || !strings.Contains(cfg[0].Body, `"mode":"FIXED"`) ||
 		!strings.Contains(prq[0].Body, `"productKey":"volume"`) || strings.Contains(prq[0].Body, "<required") {
 		t.Errorf("resolutions:\n%v\n%v", cfg, prq)
+	}
+}
+
+// TestTemplateShape: a placed compute type fills the values its row fixes
+// and --set left out, before the platform resolves the rest; a machine that
+// takes an SSH key asks for one unless --set named it.
+func TestTemplateShape(t *testing.T) {
+	// One harness per run: a harness's --set flags carry over between runs.
+	run := func(combinations http.HandlerFunc, sets ...string) (result, *testutil.Gateway) {
+		t.Helper()
+		h, gw := commerce(t)
+		if combinations != nil {
+			gw.On("POST", "{scope}/attribute-combinations", combinations)
+		}
+		args := []string{"product", "template", "virtual-machine", "--provider", "AWS", "--location", "af-south-1", "-o", "json"}
+		for _, s := range sets {
+			args = append(args, "--set", "products[virtual-machine].attributes."+s)
+		}
+		return h.run(args...), gw
+	}
+	template := func(combinations http.HandlerFunc, sets ...string) map[string]any {
+		t.Helper()
+		r, _ := run(combinations, sets...)
+		if r.code != 0 {
+			t.Fatalf("%v: %d %s", sets, r.code, r.err)
+		}
+		var f struct {
+			Products []struct {
+				Attributes map[string]any `json:"attributes"`
+			} `json:"products"`
+		}
+		mustJSONOut(t, r.out, &f)
+		return f.Products[0].Attributes
+	}
+
+	r, gw := run(nil, "providerComputeType=t3.micro")
+	var f struct {
+		Products []struct {
+			Attributes map[string]any `json:"attributes"`
+		} `json:"products"`
+	}
+	mustJSONOut(t, r.out, &f)
+	if a := f.Products[0].Attributes; a["cpuType"] != "SHARED" || a["cpuCount"] != 1.0 || a["ramSizeMb"] != 2048.0 ||
+		!strings.Contains(fmt.Sprint(a["customerKey"]), "<required: string, the customerKey of one of the company's SSH keys") {
+		t.Errorf("shape %v", a)
+	}
+	bodies := gw.Requests("POST", "{scope}/attribute-combinations")
+	if body := bodies[len(bodies)-1].Body; !strings.Contains(body, `"selections"`) || !strings.Contains(body, `"t3.micro"`) {
+		t.Errorf("combinations request %s", body)
+	}
+	cfg := gw.Requests("POST", "{scope}/configuration-resolutions")
+	if body := cfg[len(cfg)-1].Body; !strings.Contains(body, `"SHARED"`) || !strings.Contains(body, "2048") {
+		t.Errorf("configuration request %s", body)
+	}
+	if a := template(nil, "providerComputeType=t3.micro", "cpuType=HPC", `customerKey="7"`); a["cpuType"] != "HPC" || a["cpuCount"] != 1.0 || a["customerKey"] != "7" {
+		t.Errorf("--set wins %v", a)
+	}
+	if a := template(nil, "sshKeyId=7"); a["customerKey"] != nil || a["cpuType"] != "STANDARD" {
+		t.Errorf("sshKeyId %v", a)
+	}
+
+	// Rows that disagree, or more than a page of them, leave the value alone.
+	disagree := testutil.Reply(200, `{"content":[`+
+		`{"values":[{"attributeKey":"cpuType","value":"SHARED"},{"attributeKey":"cpuCount","value":2}]},`+
+		`{"values":[{"attributeKey":"cpuType","value":"HPC"},{"attributeKey":"cpuCount","value":2}]}],"totalElements":2}`)
+	if a := template(disagree, "providerComputeType=x"); a["cpuType"] != "STANDARD" || a["cpuCount"] != 2.0 {
+		t.Errorf("disagreeing rows %v", a)
+	}
+	partial := testutil.Reply(200, `{"content":[{"values":[{"attributeKey":"cpuType","value":"SHARED"}]}],"totalElements":40}`)
+	if a := template(partial, "providerComputeType=x"); a["cpuType"] != "STANDARD" {
+		t.Errorf("partial page %v", a)
+	}
+
+	// An unknown type is a usage error; a refused read passes through.
+	if r, _ := run(nil, "providerComputeType=cx99"); r.code != exitcode.Usage ||
+		!strings.Contains(r.err, "providerComputeType cx99 is not sold at AWS/af-south-1") {
+		t.Errorf("unknown type: %d %s", r.code, r.err)
+	}
+	if r, _ := run(testutil.Reply(400, `{"code":"BAD_REQUEST","message":"no"}`), "providerComputeType=t3.micro"); r.code == 0 {
+		t.Errorf("refused read: %d", r.code)
 	}
 }
 

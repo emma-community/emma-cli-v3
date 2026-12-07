@@ -26,7 +26,7 @@ properties:
     x-emma-price-defining: true
   customerKey:
     type: string
-    title: SSH Key
+    title: Customer Key
   dataCenterName:
     type: string
     title: Data Center Name

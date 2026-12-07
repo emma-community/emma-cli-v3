@@ -22,6 +22,7 @@ products:
       templateId: 36
       driverProfile: NONE
       providerComputeType: '<required: string>'
+      customerKey: '<required: string, the customerKey of one of the company''s SSH keys (or drop it and set sshKeyId)>'
   - productKey: volume
     operationType: CREATE
     ephemeralId: 00000000-0000-4000-8000-000000000700

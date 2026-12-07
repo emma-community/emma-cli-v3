@@ -118,7 +118,7 @@
   },
   {
    "attributeKey": "customerKey",
-   "displayName": "SSH Key",
+   "displayName": "Customer Key",
    "isMandatory": false,
    "isPriceDefining": false,
    "valueType": "string"

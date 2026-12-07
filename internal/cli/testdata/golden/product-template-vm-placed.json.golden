@@ -28,7 +28,8 @@ exit: 0
         "ramSizeMb": "<required: integer>",
         "templateId": 49,
         "driverProfile": "NONE",
-        "providerComputeType": "<required: string>"
+        "providerComputeType": "<required: string>",
+        "customerKey": "<required: string, the customerKey of one of the company's SSH keys (or drop it and set sshKeyId)>"
       }
     },
     {

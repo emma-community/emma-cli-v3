@@ -31,7 +31,7 @@ exit: 0
     },
     "customerKey": {
       "type": "string",
-      "title": "SSH Key"
+      "title": "Customer Key"
     },
     "dataCenterName": {
       "type": "string",

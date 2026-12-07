@@ -375,9 +375,15 @@ Each value is filled, in this order, from:
      driverProfile.
   2. the name attribute: --name, else KEY-xxxxxx (random); --name also names
      the plan.
-  3. the attribute's default.
-  4. otherwise a placeholder "<required: TYPE>", which plan check, plan create
+  3. the compute type: placed, a --set providerComputeType fills the
+     cpuType, cpuCount and ramSizeMb that type fixes (as emma product types
+     lists them) unless --set gives them.
+  4. the attribute's default.
+  5. otherwise a placeholder "<required: TYPE>", which plan check, plan create
      and apply refuse to send until it is replaced.
+A product that takes an SSH key (customerKey) gets a placeholder for it
+unless --set names customerKey or sshKeyId: the platform refuses a machine
+without one.
 Without --provider and --location nothing is placed. Optional attributes are
 left out; the table output lists the product's in its head comment.
 
@@ -453,12 +459,16 @@ func (a *App) template(cmd *cobra.Command, key string, f templateFlags) error {
 			return exitcode.Usagef("%v", err)
 		}
 	}
+	if err := a.fillShape(cmd, c, file, d, in.Location); err != nil {
+		return err
+	}
 	if err := a.topology(cmd, file, use); err != nil {
 		return err
 	}
 	if err := a.fillAccount(cmd, c, file); err != nil {
 		return err
 	}
+	requireKey(file, d)
 	for _, s := range f.sets {
 		if _, err := file.Set(s, false); err != nil {
 			return exitcode.Usagef("%v", err)
