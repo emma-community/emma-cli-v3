@@ -378,7 +378,7 @@ func (f *File) addLine(p broker.ResolvedProduct, member bool, a *answer, details
 	}
 	m := lineMeta{id: p.EphemeralId, detail: d, filled: map[string]string{}, member: member}
 	vals, open := a.values[p.EphemeralId], a.open[p.EphemeralId]
-	placed := placement(TemplateInput{Location: f.loc})
+	placed := placement(TemplateInput{Location: f.loc, Connector: f.conn})
 	var attrs Attrs
 	for _, def := range d.Attributes {
 		key := def.AttributeKey

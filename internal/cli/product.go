@@ -14,6 +14,7 @@ import (
 	"github.com/emma-community/emma-go-sdk-v3/gen/broker"
 
 	"github.com/emma-community/emma-cli-v3/internal/exitcode"
+	"github.com/emma-community/emma-cli-v3/internal/lookup"
 	"github.com/emma-community/emma-cli-v3/internal/output"
 	"github.com/emma-community/emma-cli-v3/internal/planfile"
 )
@@ -365,7 +366,8 @@ when it found one.
 
 Each value is filled, in this order, from:
   1. placement: --provider and --location (a location code such as eu-west-3,
-     or its id) fill connectorName (the provider code, lower-cased),
+     or its id) fill connectorName (the connector the platform orders the
+     provider through: digitalocean for DO, cloudstack for EMMA),
      dataCenterName (the location code) and locationId, where the product has
      them. A product with templateId also gets an OS template orderable
      there: --template ID, else the first one without a driver build
@@ -434,6 +436,7 @@ func (a *App) template(cmd *cobra.Command, key string, f templateFlags) error {
 		if in.Location, err = pickLocation(locs, f.provider, f.location); err != nil {
 			return err
 		}
+		in.Connector = lookup.Connector(ctx, c, in.Location.ProviderCode)
 		if planfile.HasTemplate(d) {
 			tpls, err := c.Products().Templates(ctx, in.Location.ProviderCode, in.Location.Code)
 			if err != nil {

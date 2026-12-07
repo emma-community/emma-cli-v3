@@ -15,6 +15,12 @@ exit codes may change before 1.0; each change is listed under Behaviour changes.
   `"20940"`; before, the catalogue refused it (`INVALID_PRODUCT_ATTRIBUTE_TYPE`)
   unless the value was quoted. `product template --set` writes it as text too.
   The CLI reads the definition of each product whose line holds a number.
+- `product template --provider DO` and `--provider EMMA` work: the template
+  fills connectorName with the connector the platform orders through
+  (`digitalocean`, `cloudstack`), read from the project's orderable providers;
+  before, it wrote the lower-cased code (`do`, `emma`) and the platform
+  refused the template with HTTP 422 `ERR_CONFIGURATION_DRIFT`. If that read
+  fails, the lower-cased code is used as before.
 - `instance list` shows AGE (`23h`, `3d`) instead of the full CREATED time and
   cuts NAME at 32 characters; `-o json` and `instance get` keep both whole.
 - The `Open attributes` line of `plan check`, `plan create` and `apply` names

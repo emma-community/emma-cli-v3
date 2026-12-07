@@ -91,3 +91,20 @@ func TestFile_SetStringTyped(t *testing.T) {
 		t.Errorf("customerKey %#v, cpuCount %#v", got["customerKey"], got["cpuCount"])
 	}
 }
+
+// TestTemplate_Connector: a connector the platform named wins over the
+// lower-cased provider code, on the product's line and the lines the
+// topology adds.
+func TestTemplate_Connector(t *testing.T) {
+	loc := &emma.Location{ProviderCode: "DO", Code: "ams3", Id: uuid.New()}
+	for conn, want := range map[string]string{"digitalocean": "digitalocean", "": "do"} {
+		f := Template(TemplateInput{Product: fixture[emma.ProductDetail](t, "product-vm.json"), Name: "web", ID: uuid.New(),
+			Location: loc, Connector: conn})
+		if got, _ := f.Value("connectorName"); got != want {
+			t.Errorf("Connector %q: connectorName %v, want %s", conn, got, want)
+		}
+		if got, _, _ := placement(TemplateInput{Location: f.loc, Connector: f.conn})("connectorName"); got != want {
+			t.Errorf("Connector %q: topology placement %v, want %s", conn, got, want)
+		}
+	}
+}
