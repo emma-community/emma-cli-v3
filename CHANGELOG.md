@@ -23,6 +23,28 @@ Other changes:
 
 - Homebrew on macOS: the cask clears the quarantine flag after install. With
   v0.1.0, Gatekeeper killed `emma` on first run ("Apple could not verify").
+- `plan check`, `plan create` and `apply` send a number given for an
+  attribute the catalogue types as a string as that text:
+  `--set products[virtual-machine].attributes.customerKey=20940` is sent as
+  `"20940"`; before, the catalogue refused it (`INVALID_PRODUCT_ATTRIBUTE_TYPE`)
+  unless the value was quoted. `product template --set` writes it as text too.
+  The CLI reads the definition of each product whose line holds a number.
+- `product template --provider DO` and `--provider EMMA` work: the template
+  fills connectorName with the connector the platform orders through
+  (`digitalocean`, `cloudstack`), read from the project's orderable providers;
+  before, it wrote the lower-cased code (`do`, `emma`) and the platform
+  refused the template with HTTP 422 `ERR_CONFIGURATION_DRIFT`. If that read
+  fails, the lower-cased code is used as before.
+- A template states each link once. The platform may give one edge from both
+  ends (DigitalOcean: each `sg-rule-*` line's edge to its security group, and
+  the security group's dependent link to the rule); the file held both, and
+  `plan check` refused it with HTTP 400 `ERR_VALIDATION` and no message.
+- `instance list` shows AGE (`23h`, `3d`) instead of the full CREATED time and
+  cuts NAME at 32 characters; `-o json` and `instance get` keep both whole.
+- The `Open attributes` line of `plan check`, `plan create` and `apply` names
+  each attribute once, required ones first, and counts the rest past about 60
+  characters (`+17 more (-o json lists them)`); it left out no key before and
+  ran to about 500 columns for a machine.
 
 ## v0.1.0 (2026-12-07)
 

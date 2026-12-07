@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -71,6 +73,29 @@ func (a *App) load(f fileFlags) (emma.PlanCheckRequest, error) {
 	return req, nil
 }
 
+// stringify reads the definitions of the products whose lines hold a
+// number and sends as text each number given for a string attribute
+// (planfile.Stringify). A definition it cannot read leaves its lines as
+// they are: the platform then says what is wrong with them.
+func stringify(ctx context.Context, c *emma.Client, req *emma.PlanCheckRequest) {
+	keys := planfile.NumberLines(*req)
+	defs := make([]*emma.ProductDetail, len(keys))
+	var wg sync.WaitGroup
+	for i, k := range keys {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defs[i], _ = c.Products().Get(ctx, k)
+		}()
+	}
+	wg.Wait()
+	byKey := make(map[string]*emma.ProductDetail, len(keys))
+	for i, k := range keys {
+		byKey[k] = defs[i]
+	}
+	planfile.Stringify(req, byKey)
+}
+
 const fileLong = `
 
 The plan file is YAML or JSON:
@@ -94,7 +119,8 @@ every line where the rest of the path exists
 (products[*].attributes.providerAccountId). A missing key is created, [N] one
 past the end appends; [*] only fills what is there. VALUE is one YAML value:
 4, true, null, [a, b] and {k: v} are typed, anything else is a string; quote
-it to force a string (name="007").`
+it to force a string (name="007"). A number given for an attribute the
+catalogue types as a string (customerKey=20940) is sent as that text.`
 
 func (a *App) planCheckCmd() *cobra.Command {
 	var f fileFlags
@@ -125,6 +151,7 @@ func (a *App) check(cmd *cobra.Command, f fileFlags) error {
 	if err != nil {
 		return err
 	}
+	stringify(cmd.Context(), c, &req)
 	chk, err := c.Plans().Check(cmd.Context(), req)
 	if err != nil {
 		return err
@@ -154,6 +181,7 @@ nothing; order it with ` + "`emma plan order ID`" + `. Needs MANAGE.
 			if err != nil {
 				return err
 			}
+			stringify(cmd.Context(), c, &req)
 			p, err := c.Plans().Create(cmd.Context(), planfile.PlanRequest(req))
 			if err != nil {
 				return planCreateFailed(err)

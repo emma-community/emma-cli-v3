@@ -132,13 +132,47 @@ func (p planInfo) rows() [][]string {
 		add("Blocker:", blockerText(b))
 	}
 	if len(p.open) > 0 {
-		keys := make([]string, 0, len(p.open))
-		for _, o := range p.open {
-			keys = append(keys, o.AttributeKey)
-		}
-		add("Open attributes:", strings.Join(keys, ", "))
+		add("Open attributes:", openText(p.open))
 	}
 	return rows
+}
+
+// maxOpenWidth is how wide the open attribute names of a table may run
+// before the rest are counted; -o json lists every one, per line.
+const maxOpenWidth = 60
+
+// openText names the open attributes once each, the required ones first
+// (marked so, and always named), then optional ones while they fit in
+// maxOpenWidth, then how many more there are.
+func openText(open []broker.OpenAttribute) string {
+	var required, optional []string
+	seen := map[string]bool{}
+	for _, o := range open {
+		if seen[o.AttributeKey] || o.IsDisabled != nil && *o.IsDisabled {
+			continue
+		}
+		seen[o.AttributeKey] = true
+		if o.IsMandatory != nil && *o.IsMandatory {
+			required = append(required, o.AttributeKey+" (required)")
+		} else {
+			optional = append(optional, o.AttributeKey)
+		}
+	}
+	shown := required
+	width := len(strings.Join(shown, ", "))
+	rest := 0
+	for i, k := range optional {
+		if width+len(k)+2 > maxOpenWidth && len(optional) > 1 {
+			rest = len(optional) - i
+			break
+		}
+		shown = append(shown, k)
+		width += len(k) + 2
+	}
+	if rest == 0 {
+		return strings.Join(shown, ", ")
+	}
+	return fmt.Sprintf("%s, +%d more (-o json lists them)", strings.Join(shown, ", "), rest)
 }
 
 func lineText(l broker.PlanProduct) string {

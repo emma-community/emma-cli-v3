@@ -35,6 +35,10 @@ type TemplateInput struct {
 	Name string
 	// Location, when set, fills the placement attributes.
 	Location *emma.Location
+	// Connector, when set, is the connectorName the platform orders
+	// Location's provider through (`emma provider accounts`); else the
+	// provider code, lower-cased.
+	Connector string
 	// Template, when set, fills templateId and driverProfile.
 	Template *emma.Template
 	// ID is the ephemeralId of the product's line, which the platform's
@@ -55,6 +59,7 @@ type File struct {
 	meta   []lineMeta
 	reused []Reuse
 	loc    *emma.Location
+	conn   string
 }
 
 // Line is one product line of a starter plan file. A one-line file leaves
@@ -150,7 +155,7 @@ func marshal(v any) ([]byte, error) {
 // Optional attributes are left out; [File.Commented] lists them.
 func Template(in TemplateInput) *File {
 	filled := map[string]string{}
-	f := &File{Name: in.Name, product: in.Product, loc: in.Location,
+	f := &File{Name: in.Name, product: in.Product, loc: in.Location, conn: in.Connector,
 		meta: []lineMeta{{id: in.ID, detail: in.Product, filled: filled}}}
 	placed := placement(in)
 	var attrs Attrs
@@ -184,7 +189,11 @@ func placement(in TemplateInput) func(key string) (any, string, bool) {
 	from := map[string]string{}
 	if l := in.Location; l != nil {
 		where := "--location " + l.ProviderCode + "/" + l.Code
-		vals[attrConnector], vals[attrDataCenter], vals[attrLocationID] = strings.ToLower(l.ProviderCode), l.Code, l.Id.String()
+		conn := in.Connector
+		if conn == "" {
+			conn = strings.ToLower(l.ProviderCode)
+		}
+		vals[attrConnector], vals[attrDataCenter], vals[attrLocationID] = conn, l.Code, l.Id.String()
 		from[attrConnector], from[attrDataCenter], from[attrLocationID] = where, where, where
 	}
 	if t := in.Template; t != nil {

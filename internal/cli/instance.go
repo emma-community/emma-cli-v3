@@ -52,7 +52,9 @@ func (a *App) instanceListCmd() *cobra.Command {
 		Long: `List the product instances of your project, every product or the ones named
 with --product, grouped by product. STATUS is the inventory record's status
 (ACTIVE, BUSY, DEGRADED, DELETING, …); STATE a machine's operational state
-(POWERED_ON, POWERED_OFF, …), "-" for products that have none. Terminated
+(POWERED_ON, POWERED_OFF, …), "-" for products that have none; AGE how long
+ago it was created. NAME is cut at 32 characters (-o json and instance get
+show it whole). Terminated
 instances are left out unless --status TERMINATED asks for them.
 
 -o json prints {items, page, size, total} of the SDK's Instance; total counts
@@ -77,7 +79,7 @@ instances, not groups. -o name prints the instance ids. Needs READ.`,
 			if err != nil {
 				return err
 			}
-			err = a.render(instanceListView(pg))
+			err = a.render(instanceListView(pg, a.clock()))
 			a.listHint(len(pg.Content), pg.Number, pg.Size, int64(pg.TotalElements))
 			return err
 		},
@@ -89,7 +91,7 @@ instances, not groups. -o name prints the instance ids. Needs READ.`,
 	return cmd
 }
 
-func instanceListView(pg *emma.InstancePage) output.View {
+func instanceListView(pg *emma.InstancePage, now time.Time) output.View {
 	var items []emma.Instance
 	for _, g := range pg.Content {
 		items = append(items, g.Instances...)
@@ -98,14 +100,53 @@ func instanceListView(pg *emma.InstancePage) output.View {
 	names := make([]string, 0, len(items))
 	for i := range items {
 		in := &items[i]
-		rows = append(rows, []string{in.ProductInstanceId.String(), in.ProductKey, instanceName(in), string(in.Status),
-			orDash(machineState(in)), orEmpty(in.ProviderCode), timeText(in.CreatedAt)})
+		rows = append(rows, []string{in.ProductInstanceId.String(), in.ProductKey, clip(instanceName(in), maxNameWidth), string(in.Status),
+			orDash(machineState(in)), orEmpty(in.ProviderCode), age(in.CreatedAt, now)})
 		names = append(names, in.ProductInstanceId.String())
 	}
 	return output.View{
 		Data:    output.NewList(items, pg.Number, pg.Size, int64(pg.TotalElements)),
-		Headers: []string{"ID", "PRODUCT", "NAME", "STATUS", "STATE", "PROVIDER", "CREATED"}, Rows: rows, Names: names,
+		Headers: []string{"ID", "PRODUCT", "NAME", "STATUS", "STATE", "PROVIDER", "AGE"}, Rows: rows, Names: names,
 	}
+}
+
+// maxNameWidth is the widest NAME a list table shows; -o json and
+// `emma instance get` show the whole name.
+const maxNameWidth = 32
+
+// clip shortens s to at most n runes, ending in "…" when it cut.
+func clip(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}
+
+// age is how long ago t was, in its largest unit: 45s, 12m, 5h, 3d; "-"
+// when t is unknown.
+func age(t *time.Time, now time.Time) string {
+	if t == nil {
+		return "-"
+	}
+	d := max(now.Sub(*t), 0)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
+}
+
+// clock is the time now.
+func (a *App) clock() time.Time {
+	if a.now != nil {
+		return a.now()
+	}
+	return time.Now()
 }
 
 // listHint tells, on stderr and in table mode, that a list shows only part of

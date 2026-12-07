@@ -65,6 +65,7 @@ func (a *App) apply(cmd *cobra.Command, f applyFlags) error {
 	if err != nil {
 		return err
 	}
+	stringify(ctx, c, &req)
 	plan, err := c.Plans().Create(ctx, planfile.PlanRequest(req))
 	if err != nil {
 		return planCreateFailed(err)

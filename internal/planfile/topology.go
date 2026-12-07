@@ -378,7 +378,7 @@ func (f *File) addLine(p broker.ResolvedProduct, member bool, a *answer, details
 	}
 	m := lineMeta{id: p.EphemeralId, detail: d, filled: map[string]string{}, member: member}
 	vals, open := a.values[p.EphemeralId], a.open[p.EphemeralId]
-	placed := placement(TemplateInput{Location: f.loc})
+	placed := placement(TemplateInput{Location: f.loc, Connector: f.conn})
 	var attrs Attrs
 	for _, def := range d.Attributes {
 		key := def.AttributeKey
@@ -441,12 +441,30 @@ func (f *File) link(holder uuid.UUID, l Link) {
 	if i < 0 {
 		return
 	}
-	if l.CounterpartEphemeralID != "" && f.index(uuid.MustParse(l.CounterpartEphemeralID)) < 0 {
-		return
+	if l.CounterpartEphemeralID != "" {
+		j := f.index(uuid.MustParse(l.CounterpartEphemeralID))
+		if j < 0 {
+			return
+		}
+		// The platform may state one edge from both ends: an edge of the
+		// child line (role PARENT) and a dependent link of the parent (role
+		// CHILD). Stated twice, the plan is refused (ERR_VALIDATION).
+		reverse := Link{Side: opposite(l.Side), CounterpartEphemeralID: holder.String()}
+		if slices.Contains(f.Products[j].Links, reverse) {
+			return
+		}
 	}
 	if !slices.Contains(f.Products[i].Links, l) {
 		f.Products[i].Links = append(f.Products[i].Links, l)
 	}
+}
+
+// opposite is the other end's side of a link: FROM for TO, TO for FROM.
+func opposite(side string) string {
+	if side == string(broker.LinkSideFROM) {
+		return string(broker.LinkSideTO)
+	}
+	return string(broker.LinkSideFROM)
 }
 
 // use replaces the line of product key with a link to instance: the lines
@@ -616,6 +634,10 @@ func (f *File) Set(expr string, rootOnly bool) (bool, error) {
 		return false, nil
 	}
 	for _, i := range at {
+		v := v
+		if isNumber(v) && f.meta[i].def(key).ValueType == attrString {
+			v = numberText(v) // as Stringify does for a plan file
+		}
 		attrs := &f.Products[i].Attributes
 		if j := slices.IndexFunc(*attrs, func(a Attr) bool { return a.Key == key }); j >= 0 {
 			(*attrs)[j].Value = v
