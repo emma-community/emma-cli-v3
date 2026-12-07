@@ -5,6 +5,13 @@ All notable changes to the emma CLI v3. Versions follow
 releases are pre-releases and any of them may change commands or output. The
 exit codes may change before 1.0; each change is listed under Behaviour changes.
 
+## Unreleased
+
+- Homebrew: `brew install emma-community/tap/emma`. Release tags (not
+  pre-releases) push the cask to `emma-community/homebrew-tap`.
+- The repository is public. The SDK stays private, so building from source
+  still needs read access to it.
+
 ## v0.1.0-rc.4 (2026-12-04)
 
 Behaviour changes:

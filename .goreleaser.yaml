@@ -1,9 +1,12 @@
 # GoReleaser config for the emma CLI v3.
 #
-# Internal preview only: a tag v* builds archives and checksums and attaches
-# them to a GitHub release in this (private) repository. Nothing is published
-# anywhere else: no Homebrew tap, no Docker images, no Scoop/winget/nfpm
-# packages. Those come after the public release.
+# A tag v* builds archives and checksums and attaches them to a GitHub release
+# in this repository. A release tag (v0.1.0, not v0.1.0-rc.1) also pushes the
+# Homebrew cask Casks/emma.rb to emma-community/homebrew-tap, so that
+#
+#   brew install emma-community/tap/emma
+#
+# installs the binary `emma`. No Docker images, no Scoop/winget/nfpm packages.
 #
 #   make release-check   # goreleaser check
 #   make snapshot        # local build of every target into dist/, no release
@@ -72,12 +75,32 @@ release:
   github:
     owner: emma-community
     name: emma-cli-v3
-  # v0.1.0-rc.1 and the like are marked as pre-releases.
+  # v0.1.0-rc.1 and the like are marked as pre-releases and never as latest.
   prerelease: auto
   draft: false
-  make_latest: false
+  make_latest: "{{ if .Prerelease }}false{{ else }}true{{ end }}"
   mode: replace
   header: |
-    **Internal preview.** The repository is private; do not share these
-    binaries outside emma. The binaries are not signed or notarized. See
-    README.md, "Install (internal preview)", and CHANGELOG.md.
+    **Preview.** The binaries are not signed or notarized. Install with
+    `brew install emma-community/tap/emma` or from the archives below; see
+    README.md, "Install", and CHANGELOG.md.
+
+# The tap holds a cask, not a formula: GoReleaser v2 deprecates `brews:` in
+# favour of `homebrew_casks:`, and `brew install emma-community/tap/emma`
+# resolves either. Pre-release tags are never pushed (skip_upload: auto).
+# HOMEBREW_TAP_TOKEN is set by release.yml; see the note there.
+homebrew_casks:
+  - name: emma
+    ids: [emma]
+    binaries: [emma]
+    repository:
+      owner: emma-community
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    directory: Casks
+    homepage: https://github.com/emma-community/emma-cli-v3
+    description: Command-line interface for the emma new-architecture customer API
+    license: MIT
+    skip_upload: auto
+    commit_msg_template: "Cask emma {{ .Tag }}"

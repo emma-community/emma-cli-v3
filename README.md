@@ -13,17 +13,26 @@ and stays separate; the two do not share a config file.
 It covers login, contexts, `whoami`, the product catalogue, deployment plans,
 `apply`, orders, product instances with their day-2 operations, and presets.
 
-## Install (internal preview)
+## Install
 
-The CLI is in internal review. The repository is private and nothing is
-published outside it yet: Homebrew and other package managers come after the
-public release. Release candidates such as `v0.1.0-rc.1` are GitHub
-pre-releases holding one archive per platform and `checksums.txt`; anyone with
-read access to this repository can download them with the
-[GitHub CLI](https://cli.github.com/):
+With [Homebrew](https://brew.sh/) (macOS and Linux):
 
 ```sh
-VERSION=v0.1.0-rc.1
+brew install emma-community/tap/emma
+emma version
+```
+
+The tap is [`emma-community/homebrew-tap`](https://github.com/emma-community/homebrew-tap);
+it holds the cask `emma`, updated on every release. Upgrade with
+`brew upgrade emma`.
+
+Without Homebrew, every [GitHub release](https://github.com/emma-community/emma-cli-v3/releases)
+holds one archive per platform and `checksums.txt`. Releases with a
+pre-release suffix such as `v0.1.0-rc.1` are GitHub pre-releases and never
+reach Homebrew.
+
+```sh
+VERSION=v0.1.0
 PATTERN='emma_*_darwin_arm64.tar.gz'   # see the table below
 gh release download "$VERSION" --repo emma-community/emma-cli-v3 \
   --pattern "$PATTERN" --pattern checksums.txt
@@ -47,11 +56,11 @@ check the archive with
 `Get-FileHash -Algorithm SHA256 emma_*.zip` against `checksums.txt`.
 
 The binaries are **not signed or notarized**. If macOS refuses to run `emma`
-because it cannot verify the developer, remove the quarantine flag the
-download added:
+because it cannot verify the developer (a downloaded archive, or an older
+Homebrew that still sets the quarantine flag), remove the flag:
 
 ```sh
-xattr -d com.apple.quarantine /usr/local/bin/emma
+xattr -d com.apple.quarantine "$(command -v emma)"
 ```
 
 Then log in and check the identity (see [Log in](#log-in)):
@@ -63,9 +72,11 @@ emma whoami
 
 ## Install from source
 
-The SDK is private while the CLI is experimental, so tell Go not to use the
-public proxy for this organisation and let git authenticate to GitHub (for
-example with `gh auth setup-git`):
+The SDK ([`emma-go-sdk-v3`](https://github.com/emma-community/emma-go-sdk-v3))
+is still private, so building from source needs read access to it: tell Go
+not to use the public proxy for this organisation and let git authenticate to
+GitHub (for example with `gh auth setup-git`). Everyone else installs a
+release (above).
 
 ```sh
 go env -w GOPRIVATE='github.com/emma-community/*'
@@ -554,9 +565,16 @@ make snapshot        # every target into dist/, nothing published
 
 Pushing a tag `v*` runs `.github/workflows/release.yml`: vet and tests, then
 GoReleaser attaches the archives and `checksums.txt` to a GitHub release in
-this repository. A tag with a pre-release suffix (`v0.1.0-rc.1`) becomes a
-pre-release and is never marked latest. No Homebrew tap, container image or
-other package is published.
+this repository and pushes the cask `Casks/emma.rb` to
+[`emma-community/homebrew-tap`](https://github.com/emma-community/homebrew-tap).
+A tag with a pre-release suffix (`v0.1.0-rc.1`) becomes a pre-release, is
+never marked latest and is not pushed to the tap. No container image or other
+package is published.
+
+The push to the tap needs the Actions secret **`HOMEBREW_TAP_TOKEN`**: a
+fine-grained token with Contents read/write on `emma-community/homebrew-tap`
+only. Without it, a release tag fails at the cask step after the GitHub
+release is made.
 
 ### CI
 

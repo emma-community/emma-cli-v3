@@ -50,7 +50,8 @@ tidy-check:
 release-check:
 	goreleaser check
 
-# Every release target into dist/, archives and checksums, nothing published.
+# Every release target into dist/ (archives, checksums, the Homebrew cask in
+# dist/homebrew), nothing published.
 snapshot:
 	goreleaser release --snapshot --clean
 

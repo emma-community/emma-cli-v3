@@ -1,10 +1,14 @@
 name: Release
 
-# A tag v* (e.g. v0.1.0-rc.1) builds the CLI for darwin/linux/windows ×
+# A tag v* (e.g. v0.1.0) builds the CLI for darwin/linux/windows ×
 # amd64/arm64 and attaches the archives and checksums.txt to a GitHub release
-# in this private repository. Tags with a pre-release suffix become
-# pre-releases (.goreleaser.yaml, release.prerelease: auto). Nothing is
-# published anywhere else.
+# in this repository, then pushes the Homebrew cask Casks/emma.rb to
+# emma-community/homebrew-tap. Tags with a pre-release suffix (v0.1.0-rc.1)
+# become pre-releases and are never pushed to the tap (.goreleaser.yaml).
+#
+# Pushing to the tap needs the repository secret HOMEBREW_TAP_TOKEN: a
+# fine-grained token with Contents read/write on emma-community/homebrew-tap
+# only. The default GITHUB_TOKEN cannot write to another repository.
 
 on:
   push:
@@ -51,3 +55,4 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
