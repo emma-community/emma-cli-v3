@@ -350,16 +350,80 @@ func AccountResolution(accounts map[string][]string) http.HandlerFunc {
 // Combinations answers POST …/attribute-combinations: the compute types
 // at a location (testdata/combinations-vm-types.json, shaped like dev's
 // Hetzner hel1 answer, scrubbed to aws af-south-1) when the body combines
-// providerComputeType, else the machine's cpu and ram shapes.
+// providerComputeType; the rows of one type, without that column, when it
+// selects it; else the machine's cpu and ram shapes. Like dev, it refuses
+// an attribute both selected and combined.
 func Combinations() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(body), `"providerComputeType"`) {
-			Reply(200, "combinations-vm-types.json")(w, r)
-			return
+		raw, _ := io.ReadAll(r.Body)
+		var body struct {
+			Products []struct {
+				AttributeKeys []string `json:"attributeKeys"`
+			} `json:"products"`
+			Selections []struct {
+				AttributeKey string `json:"attributeKey"`
+				Value        any    `json:"value"`
+			} `json:"selections"`
 		}
-		Reply(200, "combinations-vm.json")(w, r)
+		_ = json.Unmarshal(raw, &body)
+		selected := map[string]any{}
+		for _, sel := range body.Selections {
+			selected[sel.AttributeKey] = sel.Value
+		}
+		combined := map[string]bool{}
+		for _, p := range body.Products {
+			for _, k := range p.AttributeKeys {
+				if _, ok := selected[k]; ok {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"code": "BAD_REQUEST",
+						"message": "Action rejected: Validation error, an attribute cannot be both selected and requested as a combination column"})
+					return
+				}
+				combined[k] = true
+			}
+		}
+		switch ct, ok := selected["providerComputeType"]; {
+		case ok:
+			writeJSON(w, http.StatusOK, computeTypeRows(fmt.Sprint(ct)))
+		case combined["providerComputeType"]:
+			Reply(200, "combinations-vm-types.json")(w, r)
+		default:
+			Reply(200, "combinations-vm.json")(w, r)
+		}
 	}
+}
+
+// computeTypeRows is the page of combinations-vm-types.json's rows of
+// compute type ct, without the providerComputeType column.
+func computeTypeRows(ct string) map[string]any {
+	type value struct {
+		EphemeralID  string `json:"ephemeralId"`
+		AttributeKey string `json:"attributeKey"`
+		Value        any    `json:"value"`
+	}
+	var pg struct {
+		Content []struct {
+			Values []value `json:"values"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(Fixture("combinations-vm-types.json"), &pg); err != nil {
+		panic(err)
+	}
+	rows := []map[string][]value{}
+	for _, row := range pg.Content {
+		var keep []value
+		match := false
+		for _, v := range row.Values {
+			if v.AttributeKey == "providerComputeType" {
+				match = fmt.Sprint(v.Value) == ct
+				continue
+			}
+			keep = append(keep, v)
+		}
+		if match {
+			rows = append(rows, map[string][]value{"values": keep})
+		}
+	}
+	return map[string]any{"content": rows, "totalElements": len(rows), "totalPages": 1, "number": 0, "size": len(rows)}
 }
 
 // Prices answers POST …/prices by the cpuType of the first line:

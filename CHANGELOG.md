@@ -7,6 +7,20 @@ exit codes may change before 1.0; each change is listed under Behaviour changes.
 
 ## Unreleased
 
+Behaviour changes:
+
+- `emma product template`: placed, a `--set` `providerComputeType` now fills
+  the `cpuType`, `cpuCount` and `ramSizeMb` that type fixes, unless `--set`
+  gives them. Before, a SHARED-only type such as Hetzner's cx23 kept the
+  default STANDARD `cpuType` and the plan could not be priced. An unknown
+  type at the location exits 1 (USAGE).
+- `emma product template`: a product that takes an SSH key now has a
+  `customerKey` placeholder unless `--set` names `customerKey` or `sshKeyId`.
+  The platform refuses a machine without one (`MISSING_PRODUCT_ATTRIBUTE`),
+  which before showed up only at plan check.
+
+Other changes:
+
 - Homebrew on macOS: the cask clears the quarantine flag after install. With
   v0.1.0, Gatekeeper killed `emma` on first run ("Apple could not verify").
 
