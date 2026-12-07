@@ -9,6 +9,18 @@ exit codes may change before 1.0; each change is listed under Behaviour changes.
 
 - Homebrew on macOS: the cask clears the quarantine flag after install. With
   v0.1.0, Gatekeeper killed `emma` on first run ("Apple could not verify").
+- `plan check`, `plan create` and `apply` send a number given for an
+  attribute the catalogue types as a string as that text:
+  `--set products[virtual-machine].attributes.customerKey=20940` is sent as
+  `"20940"`; before, the catalogue refused it (`INVALID_PRODUCT_ATTRIBUTE_TYPE`)
+  unless the value was quoted. `product template --set` writes it as text too.
+  The CLI reads the definition of each product whose line holds a number.
+- `instance list` shows AGE (`23h`, `3d`) instead of the full CREATED time and
+  cuts NAME at 32 characters; `-o json` and `instance get` keep both whole.
+- The `Open attributes` line of `plan check`, `plan create` and `apply` names
+  each attribute once, required ones first, and counts the rest past about 60
+  characters (`+17 more (-o json lists them)`); it left out no key before and
+  ran to about 500 columns for a machine.
 
 ## v0.1.0 (2026-12-07)
 

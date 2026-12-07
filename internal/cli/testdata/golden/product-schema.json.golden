@@ -29,6 +29,10 @@ exit: 0
       ],
       "x-emma-price-defining": true
     },
+    "customerKey": {
+      "type": "string",
+      "title": "SSH Key"
+    },
     "dataCenterName": {
       "type": "string",
       "title": "Data Center Name",

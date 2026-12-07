@@ -616,6 +616,10 @@ func (f *File) Set(expr string, rootOnly bool) (bool, error) {
 		return false, nil
 	}
 	for _, i := range at {
+		v := v
+		if isNumber(v) && f.meta[i].def(key).ValueType == attrString {
+			v = numberText(v) // as Stringify does for a plan file
+		}
 		attrs := &f.Products[i].Attributes
 		if j := slices.IndexFunc(*attrs, func(a Attr) bool { return a.Key == key }); j >= 0 {
 			(*attrs)[j].Value = v

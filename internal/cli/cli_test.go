@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emma-community/emma-cli-v3/internal/cmdutil"
 	"github.com/emma-community/emma-cli-v3/internal/config"
@@ -40,6 +41,10 @@ func newHarness(t *testing.T) *harness {
 	return &harness{t: t, cfgPath: filepath.Join(t.TempDir(), "v3", "config.yaml"), env: map[string]string{}}
 }
 
+// testNow is the tests' clock: just under a day after the fixtures'
+// instances were created (AGE 23h).
+var testNow = time.Date(2026, 12, 1, 18, 4, 2, 0, time.UTC)
+
 func (h *harness) run(args ...string) result {
 	h.t.Helper()
 	var out, errBuf bytes.Buffer
@@ -52,7 +57,8 @@ func (h *harness) run(args ...string) result {
 	for k, v := range h.env {
 		env[k] = v
 	}
-	app := &App{IO: streams, Getenv: func(k string) string { return env[k] }, HTTPClient: h.http}
+	app := &App{IO: streams, Getenv: func(k string) string { return env[k] }, HTTPClient: h.http,
+		now: func() time.Time { return testNow }}
 	if h.configure != nil {
 		h.configure(app)
 	}

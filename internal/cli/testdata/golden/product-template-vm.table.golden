@@ -29,6 +29,7 @@ exit: 0
 #   driverProfile  string, default NONE
 #   spot           boolean, one of false|true, default false
 #   tags           list
+#   customerKey    string
 name: virtual-machine-a1b2c3
 products:
   - productKey: virtual-machine

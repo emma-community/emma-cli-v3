@@ -13,4 +13,5 @@ driverProfile
 providerComputeType
 spot
 tags
+customerKey
 --- stderr

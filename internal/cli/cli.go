@@ -42,6 +42,8 @@ type App struct {
 	// settleWindow, when set, replaces how long a day-2 operation under
 	// --wait gives the instance to reach its target state (tests).
 	settleWindow time.Duration
+	// now, when set, replaces the clock an age is measured with (tests).
+	now func() time.Time
 
 	configFlag  string
 	contextFlag string

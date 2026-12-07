@@ -24,8 +24,9 @@ exit: 0
 #   emma product template virtual-machine … --use KEY=INSTANCE_ID
 
 # Optional attributes of products[0] (virtual-machine) (add under its attributes):
-#   spot  boolean, one of false|true, default false
-#   tags  list
+#   spot         boolean, one of false|true, default false
+#   tags         list
+#   customerKey  string
 name: virtual-machine-a1b2c3
 products:
   - productKey: virtual-machine
