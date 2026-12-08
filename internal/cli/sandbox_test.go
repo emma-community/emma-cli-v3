@@ -187,7 +187,7 @@ func TestSandboxExec_RuntimeRefusals(t *testing.T) {
 		{"runtime down", testutil.Reply(http.StatusBadGateway, ``), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
 		{"unreadable success", testutil.Reply(http.StatusOK, `<html>`), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
 		{"busy", testutil.Reply(http.StatusTooManyRequests, `{"code":429,"message":"slow down"}`), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
-		{"agent unreachable", nil, connect.NewError(connect.CodeUnavailable, errors.New("no route")), exitcode.Unknown, "NO_USABLE_ANSWER"},
+		{"agent gone before the first event", nil, connect.NewError(connect.CodeUnavailable, errors.New("reset")), exitcode.Unknown, "OUTCOME_UNKNOWN"},
 		{"agent refuses", nil, connect.NewError(connect.CodeInvalidArgument, errors.New("bad cwd")), exitcode.APIRefusal, "SANDBOX_REFUSED"},
 		{"agent token", nil, connect.NewError(connect.CodeUnauthenticated, errors.New("bad token")), exitcode.Auth, "AUTH"},
 	} {
@@ -207,6 +207,14 @@ func TestSandboxExec_RuntimeRefusals(t *testing.T) {
 		if e["code"] != tc.report || strings.Count(e["error"].(string), "retrying is safe") > 1 {
 			t.Errorf("%s: stderr %v", tc.name, e)
 		}
+	}
+
+	// An agent that cannot be reached never got the command.
+	h, _, rt := sandboxHarness(t)
+	rt.Unreachable()
+	r := h.run("sandbox", "exec", sandboxInstance, "-o", "json", "--", "id")
+	if e := decode(t, r.err); r.code != exitcode.Unknown || e["code"] != "NO_USABLE_ANSWER" || !strings.Contains(e["error"].(string), "retrying is safe") {
+		t.Errorf("agent unreachable: %d %v", r.code, e)
 	}
 }
 

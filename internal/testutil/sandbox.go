@@ -2,7 +2,9 @@ package testutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -40,10 +42,12 @@ type SandboxRuntime struct {
 	// started, when set, is closed once the agent sent the events, and the
 	// stream then stays open until the client goes away.
 	started chan struct{}
-	starts  []*process.StartRequest
-	hosts   []string
-	keys    []string
-	tokens  []string
+	// unreachable makes connecting to the agent fail.
+	unreachable bool
+	starts      []*process.StartRequest
+	hosts       []string
+	keys        []string
+	tokens      []string
 }
 
 // NewSandboxRuntime starts a fake runtime whose sandbox SandboxID prints
@@ -93,6 +97,14 @@ func (rt *SandboxRuntime) Stream(evs []*process.ProcessEvent, err error) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.events, rt.err = evs, err
+}
+
+// Unreachable makes connecting to the agent fail, as when its host does not
+// answer.
+func (rt *SandboxRuntime) Unreachable() {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.unreachable = true
 }
 
 // Hold makes the agent keep the stream open after the events until the
@@ -196,6 +208,12 @@ type sandboxRoute struct {
 func (s sandboxRoute) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !strings.HasSuffix(req.URL.Hostname(), "."+SandboxDomain) {
 		return s.gw.RoundTrip(req)
+	}
+	s.rt.mu.Lock()
+	unreachable := s.rt.unreachable
+	s.rt.mu.Unlock()
+	if unreachable && !strings.HasPrefix(req.URL.Hostname(), "api.") {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("no route to host")}
 	}
 	u, err := url.Parse(s.rt.Server.URL)
 	if err != nil {

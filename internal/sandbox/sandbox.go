@@ -120,7 +120,8 @@ func (c *Client) Connect(ctx context.Context, sandboxID string) (*Sandbox, error
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return nil, err
+		// A cut answer is a network failure, like one with no answer.
+		return nil, &url.Error{Op: "read", URL: u, Err: err}
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		var e struct {
@@ -193,16 +194,27 @@ func (c *Client) Exec(ctx context.Context, sb *Sandbox, cmd string, args []strin
 	}
 	err = stream.Err()
 	if err == nil {
-		// The agent accepted the start: the command may have run.
 		err = errors.New("the agent closed the stream before the command ended")
-		started = true
 	}
-	// The start request was sent: cancelled before the first event, the
-	// command may still have started.
-	if started || ctx.Err() != nil {
+	// The start request was sent: unless the agent refused it or was never
+	// reached, the command may have started before the first event.
+	if started || ctx.Err() != nil || !notStarted(err) {
 		return nil, &StreamError{Err: err}
 	}
 	return nil, err
+}
+
+// notStarted reports whether err shows the agent did not take the start
+// request: it refused it, or no connection was made.
+func notStarted(err error) bool {
+	switch connect.CodeOf(err) {
+	case connect.CodeUnauthenticated, connect.CodePermissionDenied, connect.CodeNotFound, connect.CodeInvalidArgument,
+		connect.CodeFailedPrecondition, connect.CodeUnimplemented, connect.CodeResourceExhausted:
+		return true
+	}
+	var dns *net.DNSError
+	var op *net.OpError
+	return errors.As(err, &dns) || errors.As(err, &op) && op.Op == "dial"
 }
 
 func write(d *process.ProcessEvent_DataEvent, stdout, stderr io.Writer) error {
