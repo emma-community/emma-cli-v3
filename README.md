@@ -116,10 +116,13 @@ contexts:
     client-id: my-app
     client-secret: …
     project-group: …   # optional
+    sandbox-domain: …  # optional, for emma sandbox
+    sandbox-api-key: … # optional, for emma sandbox
 ```
 
-The client secret is stored in plain text in that file; a keychain store is
-planned. Commands never print it (`config view` shows `REDACTED`).
+The client secret and the sandbox API key are stored in plain text in that
+file; a keychain store is planned. Commands never print them (`config view`
+shows `REDACTED`).
 
 **The environment wins over the file**, field by field, with the SDK's names:
 
@@ -129,6 +132,8 @@ planned. Commands never print it (`config view` shows `REDACTED`).
 | `EMMA_CLIENT_SECRET`    | `client-secret`                 |
 | `EMMA_API_URL`          | `contour` / `api-url`           |
 | `EMMA_PROJECT_GROUP_ID` | `project-group`                 |
+| `EMMA_SANDBOX_DOMAIN`   | `sandbox-domain`                |
+| `EMMA_SANDBOX_API_KEY`  | `sandbox-api-key`               |
 | `EMMA_CONFIG`           | the config file path (`--config` wins) |
 
 With both credential variables set, no config file is needed at all.
@@ -142,7 +147,7 @@ With both credential variables set, no config file is needed at all.
 | `emma config view` | print the config, secrets redacted |
 | `emma config get-contexts` | list contexts, `*` marks the current one |
 | `emma config use-context NAME` | switch the current context |
-| `emma config set KEY VALUE` | set `contour`, `api-url` or `project-group` of a context |
+| `emma config set KEY VALUE` | set `contour`, `api-url`, `project-group`, `sandbox-domain` or `sandbox-api-key` (value `-`, key on stdin) of a context |
 | `emma whoami` | company, project group, project and permission level |
 | `emma version` | CLI, SDK and Go versions |
 | `emma completion bash\|zsh\|fish\|powershell` | shell completion script |
@@ -173,6 +178,7 @@ With both credential variables set, no config file is needed at all.
 | `emma preset get ID` | a preset and its definition |
 | `emma preset create -f FILE` | save a preset from a YAML or JSON file |
 | `emma preset delete ID` | delete a preset (asks; `--yes` without a terminal) |
+| `emma sandbox exec ID -- CMD [ARGS...]` | run a command in a sandbox and print its output; exits 7 when the command exits non-zero |
 
 Commands that read a plan file take `-f FILE` (`-` for stdin) and `--set
 PATH=VALUE` (repeatable). Global flags: `-o table|json|yaml|name` (default `table`), `--context NAME`,
@@ -241,6 +247,28 @@ two disagree, `warning`:
 
 A `--wait` that times out exits 4 and names the order: follow it with `emma
 order wait ID` (or read it with `emma order get ID`); never order again.
+
+### Sandboxes
+
+A sandbox is a microVM ordered as the product `sandbox` (`emma apply`) and
+deleted with `emma instance delete`, like any instance. `emma sandbox exec`
+runs a command in one:
+
+```sh
+emma config set sandbox-domain sandbox.example.com
+printf '%s\n' "$KEY" | emma config set sandbox-api-key -   # your company's sandbox API key
+emma sandbox exec "$id" -- uname -a
+emma sandbox exec "$id" -o json -- sh -c 'ls / | wc -l'   # {instanceId, sandboxId, exitCode, stdout, stderr}
+```
+
+The command runs as given, without a shell, and stdin is not passed; a
+paused sandbox is resumed first. Output streams as it comes (`-o json` prints
+it at the end). The command's own non-zero exit is exit 7 `COMMAND_FAILED`
+with `details.exitCode`. The instance must carry the `sandboxId` attribute
+(set when its order completes); any other instance exits 2 `NOT_A_SANDBOX`.
+A refused key exits 6; a broken stream after the command started exits 5
+`OUTCOME_UNKNOWN` (it may have run). The key can only connect and run
+commands: sandboxes are created and deleted by order only.
 
 ### Presets
 
@@ -437,7 +465,7 @@ Results go to stdout; errors and notes go to stderr. Under `-o json` (and
 
 `status` is the HTTP status (`null` without an API answer), `code` the API's
 error code or the CLI's (`USAGE`, `AUTH`, `TIMEOUT`, `OUTCOME_UNKNOWN`,
-`ORDER_FAILED`), `details` the API's details verbatim. An order that ends `partial_failure` exits 3 like a failed one (`details.status` tells them apart, `details.orderId` names it), and its message says that some products may be running and billed, so do not order again.
+`ORDER_FAILED`, `COMMAND_FAILED`), `details` the API's details verbatim. An order that ends `partial_failure` exits 3 like a failed one (`details.status` tells them apart, `details.orderId` names it), and its message says that some products may be running and billed, so do not order again.
 
 ## Exit codes
 
@@ -450,6 +478,7 @@ error code or the CLI's (`USAGE`, `AUTH`, `TIMEOUT`, `OUTCOME_UNKNOWN`,
 | 4 | TIMEOUT | an order was placed and is not finished: timeout, Ctrl-C / SIGTERM while waiting, or `accept_failed` for more than 3 minutes (`ORDER_ACCEPT_STALLED`); it may still finish, so do not order again |
 | 5 | OUTCOME_UNKNOWN | outcome unknown: an order may or may not have been placed (the error carries the idempotency key; replay with `--idempotency-key`), or the API gave no usable answer (5xx, 429, network, an unreadable body; `NO_USABLE_ANSWER` when nothing was written: retrying is safe); a failed `plan delete` or `preset delete` is `OUTCOME_UNKNOWN` with the id: check with `plan get` or `preset get`, and delete again (404 when it is done) |
 | 6 | AUTH | authentication or permission: no or wrong credentials, HTTP 401/403 |
+| 7 | COMMAND_FAILED | `emma sandbox exec`: the command ran and exited non-zero or by a signal (`details.exitCode`, `details.status`) |
 | 130 | INTERRUPTED | Ctrl-C (SIGINT) before anything was written: nothing was ordered (`INTERRUPTED`) |
 | 143 | INTERRUPTED | SIGTERM before anything was written: nothing was ordered (`INTERRUPTED`) |
 

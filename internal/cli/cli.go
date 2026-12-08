@@ -112,8 +112,9 @@ func cancelled(ctx context.Context, err error) bool {
 func classify(ctx context.Context, err error) error {
 	var interrupted *exitcode.InterruptedError
 	var placement *emma.PlacementError
+	var noAnswer *exitcode.NoAnswerError
 	switch {
-	case errors.As(err, &interrupted), errors.As(err, &placement):
+	case errors.As(err, &interrupted), errors.As(err, &placement), errors.As(err, &noAnswer):
 		return err
 	case cancelled(ctx, err):
 		sig := signalOf(ctx)
@@ -160,7 +161,8 @@ func (a *App) Root() *cobra.Command {
 
 Every command takes -o json for programs; exit codes are a contract
 (0 ok, 1 usage, 2 API refusal, 3 order failed, 4 timeout, 5 outcome unknown,
-6 auth). The CLI never prompts without a terminal.`,
+6 auth, 7 command in a sandbox failed). The CLI never prompts without a
+terminal.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(*cobra.Command, []string) error {
@@ -187,7 +189,7 @@ Every command takes -o json for programs; exit codes are a contract
 	_ = root.RegisterFlagCompletionFunc("context", completion.ContextNames(a.loadConfig, -1))
 
 	root.AddCommand(a.authCmd(), a.configCmd(), a.whoamiCmd(), a.versionCmd(), a.completionCmd(),
-		a.productCmd(), a.providerCmd(), a.planCmd(), a.applyCmd(), a.orderCmd(), a.instanceCmd(), a.presetCmd())
+		a.productCmd(), a.providerCmd(), a.planCmd(), a.applyCmd(), a.orderCmd(), a.instanceCmd(), a.presetCmd(), a.sandboxCmd())
 	return root
 }
 

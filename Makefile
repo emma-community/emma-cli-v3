@@ -5,12 +5,13 @@ export GOPRIVATE ?= github.com/emma-community/*
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "(devel)")
 LDFLAGS = -X github.com/emma-community/emma-cli-v3/internal/buildinfo.version=$(VERSION)
 # Hand-written packages: main (one line of wiring) and the test-only fake
-# gateway are left out of the coverage gate.
-COVER_PKGS = $(shell $(GO) list ./internal/... | grep -v '/testutil')
+# gateway are left out of the coverage gate, and so is the generated envd
+# client (make envd-gen).
+COVER_PKGS = $(shell $(GO) list ./internal/... | grep -v -e '/testutil' -e '/sandbox/envd/')
 
 COVER_MIN = 90.0
 
-.PHONY: all build emma vet test live cover lint tidy-check snapshot release-check vuln actionlint check-pins check-sdk-pin
+.PHONY: all build emma vet test live cover lint tidy-check snapshot release-check vuln actionlint check-pins check-sdk-pin envd-gen
 
 all: build vet lint test cover check-pins
 
@@ -58,6 +59,15 @@ snapshot:
 # Known vulnerabilities in the dependencies and the standard library.
 vuln:
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+
+# Regenerates the client of the sandbox agent (envd) from
+# internal/sandbox/envd/process/process.proto, a copy of the runtime's
+# packages/envd/spec/process/process.proto. Tools go to .bin/.
+envd-gen:
+	GOBIN=$(CURDIR)/.bin $(GO) install github.com/bufbuild/buf/cmd/buf@v1.57.0
+	GOBIN=$(CURDIR)/.bin $(GO) install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+	GOBIN=$(CURDIR)/.bin $(GO) install connectrpc.com/connect/cmd/protoc-gen-connect-go@v1.21.1
+	cd internal/sandbox/envd && PATH="$(CURDIR)/.bin:$$PATH" buf generate --template buf.gen.yaml
 
 # Lints .github/workflows.
 actionlint:

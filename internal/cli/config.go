@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -11,6 +12,7 @@ import (
 	"github.com/emma-community/emma-cli-v3/internal/config"
 	"github.com/emma-community/emma-cli-v3/internal/exitcode"
 	"github.com/emma-community/emma-cli-v3/internal/output"
+	"github.com/emma-community/emma-cli-v3/internal/sandbox"
 )
 
 func (a *App) configCmd() *cobra.Command {
@@ -18,10 +20,12 @@ func (a *App) configCmd() *cobra.Command {
 		Use:   "config",
 		Short: "Show and edit the config file's contexts",
 		Long: `Show and edit the contexts in the config file (--config, else $` + config.EnvConfig + `,
-else ~/.emma/v3/config.yaml). Client secrets are never printed.
+else ~/.emma/v3/config.yaml). Client secrets and sandbox API keys are never
+printed.
 
-EMMA_CLIENT_ID, EMMA_CLIENT_SECRET, EMMA_API_URL and EMMA_PROJECT_GROUP_ID
-win over the selected context, field by field.`,
+EMMA_CLIENT_ID, EMMA_CLIENT_SECRET, EMMA_API_URL, EMMA_PROJECT_GROUP_ID,
+EMMA_SANDBOX_DOMAIN and EMMA_SANDBOX_API_KEY win over the selected context,
+field by field.`,
 	}
 	cmd.AddCommand(a.configViewCmd(), a.getContextsCmd(), a.useContextCmd(), a.configSetCmd())
 	return cmd
@@ -115,7 +119,7 @@ func (a *App) useContextCmd() *cobra.Command {
 
 // settableKeys are the context fields `config set` edits. Credentials are
 // set only by `auth login`, which checks them.
-var settableKeys = []string{"contour", "api-url", "project-group"}
+var settableKeys = []string{"contour", "api-url", "project-group", "sandbox-domain", "sandbox-api-key"}
 
 func (a *App) configSetCmd() *cobra.Command {
 	return &cobra.Command{
@@ -123,11 +127,16 @@ func (a *App) configSetCmd() *cobra.Command {
 		Short: "Set a field of a context",
 		Long: `Set a field of a context (--context, else the current one):
 
-  contour        dev, staging or prod; clears api-url
-  api-url        API base URL including /external; "" clears it
-  project-group  project group UUID; "" clears it
+  contour          dev, staging or prod; clears api-url
+  api-url          API base URL including /external; "" clears it
+  project-group    project group UUID; "" clears it
+  sandbox-domain   base domain of the sandbox runtime, e.g.
+                   sandbox.example.com; "" clears it
+  sandbox-api-key  your company's sandbox API key, read from stdin: the
+                   value must be "-"; never printed
 
-Credentials are changed with emma auth login, which checks them.`,
+Credentials are changed with emma auth login, which checks them.
+EMMA_SANDBOX_DOMAIN and EMMA_SANDBOX_API_KEY win over the file.`,
 		Args:      cobra.ExactArgs(2),
 		ValidArgs: settableKeys,
 		RunE: func(_ *cobra.Command, args []string) error {
@@ -141,7 +150,25 @@ Credentials are changed with emma auth login, which checks them.`,
 			if ctx == nil {
 				return exitcode.Usagef("no context to set: run `emma auth login` or pass --context")
 			}
-			if err := setField(ctx, args[0], args[1]); err != nil {
+			value := args[1]
+			if args[0] == "sandbox-api-key" {
+				// A key on the command line lands in the shell history.
+				if value != "-" {
+					return exitcode.Usagef("sandbox-api-key: pass - and the key on stdin, or set %s", config.EnvSandboxAPIKey)
+				}
+				// On a terminal the key is typed without echo.
+				read := a.IO.ReadLine
+				if a.IO.InTTY() {
+					read = func() (string, error) { return a.IO.Secret("Sandbox API key", "") }
+				}
+				if value, err = read(); err != nil {
+					return err
+				}
+				if value == "" {
+					return exitcode.Usagef("sandbox-api-key -: stdin is empty")
+				}
+			}
+			if err := setField(ctx, args[0], value); err != nil {
 				return err
 			}
 			if err := config.Save(cfg, path); err != nil {
@@ -173,8 +200,15 @@ func setField(ctx *config.Context, key, value string) error {
 			}
 		}
 		ctx.ProjectGroup = value
+	case "sandbox-domain":
+		if value != "" && !sandbox.ValidDomain(value) {
+			return exitcode.Usagef("sandbox-domain %q: want a bare domain such as sandbox.example.com", value)
+		}
+		ctx.SandboxDomain = value
+	case "sandbox-api-key":
+		ctx.SandboxAPIKey = value
 	default:
-		return exitcode.Usagef("unknown key %q: want one of contour, api-url, project-group", key)
+		return exitcode.Usagef("unknown key %q: want one of %s", key, strings.Join(settableKeys, ", "))
 	}
 	return nil
 }
