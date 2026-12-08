@@ -112,8 +112,9 @@ func cancelled(ctx context.Context, err error) bool {
 func classify(ctx context.Context, err error) error {
 	var interrupted *exitcode.InterruptedError
 	var placement *emma.PlacementError
+	var noAnswer *exitcode.NoAnswerError
 	switch {
-	case errors.As(err, &interrupted), errors.As(err, &placement):
+	case errors.As(err, &interrupted), errors.As(err, &placement), errors.As(err, &noAnswer):
 		return err
 	case cancelled(ctx, err):
 		sig := signalOf(ctx)

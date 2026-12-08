@@ -203,7 +203,8 @@ func TestSandboxExec_RuntimeRefusals(t *testing.T) {
 			t.Errorf("%s: code %d: %s", tc.name, r.code, r.err)
 			continue
 		}
-		if e := decode(t, r.err); e["code"] != tc.report {
+		e := decode(t, r.err)
+		if e["code"] != tc.report || strings.Count(e["error"].(string), "retrying is safe") > 1 {
 			t.Errorf("%s: stderr %v", tc.name, e)
 		}
 	}

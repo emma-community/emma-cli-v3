@@ -100,6 +100,12 @@ func TestExec_StreamBrokenAfterStart(t *testing.T) {
 	if _, err := c.Exec(context.Background(), &sandbox.Sandbox{SandboxID: testutil.SandboxID, EnvdAccessToken: &token}, "x", nil, &out, &out); !errors.As(err, &se) {
 		t.Errorf("no end event: %v", err)
 	}
+
+	// The agent accepted the start and closed the stream with no event.
+	rt.Stream(nil, nil)
+	if _, err := c.Exec(context.Background(), &sandbox.Sandbox{SandboxID: testutil.SandboxID, EnvdAccessToken: &token}, "x", nil, &out, &out); !errors.As(err, &se) {
+		t.Errorf("no event: %v", err)
+	}
 }
 
 func TestExec_RefusedBeforeStart(t *testing.T) {
@@ -137,6 +143,22 @@ func TestConnect_Refusals(t *testing.T) {
 	rt.OnConnect(testutil.Reply(http.StatusOK, `<html>`))
 	if _, err := c.Connect(context.Background(), testutil.SandboxID); !errors.As(err, &apiErr) || !strings.Contains(err.Error(), "unreadable") {
 		t.Errorf("unreadable: %v", err)
+	}
+
+	rt.OnConnect(testutil.Reply(http.StatusOK, `{}`))
+	if _, err := c.Connect(context.Background(), testutil.SandboxID); !errors.As(err, &apiErr) || !strings.Contains(err.Error(), "unreadable") {
+		t.Errorf("no sandbox id: %v", err)
+	}
+
+	// A redirect is not followed: the key would go to another host.
+	rt.OnConnect(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://elsewhere.example/steal", http.StatusTemporaryRedirect)
+	})
+	if _, err := c.Connect(context.Background(), testutil.SandboxID); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTemporaryRedirect {
+		t.Errorf("redirect: %v", err)
+	}
+	if hosts := rt.Hosts(); hosts[len(hosts)-1] != "api.sandbox.test" {
+		t.Errorf("followed the redirect: %q", hosts)
 	}
 
 	rt.OnConnect(testutil.Reply(http.StatusBadGateway, ``))

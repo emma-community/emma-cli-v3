@@ -16,9 +16,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -36,7 +38,8 @@ type Client struct {
 	Domain string
 	// APIKey is the company's sandbox API key; it is never printed.
 	APIKey string
-	// HTTP sends the requests; nil is http.DefaultClient.
+	// HTTP sends the requests; nil is a client with the SDK's connect and
+	// header timeouts. Redirects are never followed.
 	HTTP *http.Client
 }
 
@@ -75,16 +78,35 @@ func (e *StreamError) Error() string {
 // Unwrap returns the cause.
 func (e *StreamError) Unwrap() error { return e.Err }
 
+// transport bounds connecting and waiting for an answer's headers like the
+// SDK's, and leaves a running command's stream unbounded.
+var transport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	t.TLSHandshakeTimeout = 10 * time.Second
+	t.ResponseHeaderTimeout = 120 * time.Second
+	return t
+}()
+
+// connectTimeout bounds a connect, which may resume a paused sandbox.
+const connectTimeout = 2 * time.Minute
+
+// http is the client the requests go with. It follows no redirect: the API
+// key and the access token must never reach another host.
 func (c *Client) http() *http.Client {
+	hc := http.Client{Transport: transport}
 	if c.HTTP != nil {
-		return c.HTTP
+		hc = *c.HTTP
 	}
-	return http.DefaultClient
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &hc
 }
 
 // Connect resumes the sandbox if it is paused and returns its access token.
 // The sandbox's timeout is only extended (the runtime's default, 300 s).
 func (c *Client) Connect(ctx context.Context, sandboxID string) (*Sandbox, error) {
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
 	u := "https://api." + c.Domain + "/v2/sandboxes/" + url.PathEscape(sandboxID) + "/connect"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, http.NoBody)
 	if err != nil {
@@ -171,7 +193,9 @@ func (c *Client) Exec(ctx context.Context, sb *Sandbox, cmd string, args []strin
 	}
 	err = stream.Err()
 	if err == nil {
+		// The agent accepted the start: the command may have run.
 		err = errors.New("the agent closed the stream before the command ended")
+		started = true
 	}
 	// The start request was sent: cancelled before the first event, the
 	// command may still have started.

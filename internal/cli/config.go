@@ -156,7 +156,12 @@ EMMA_SANDBOX_DOMAIN and EMMA_SANDBOX_API_KEY win over the file.`,
 				if value != "-" {
 					return exitcode.Usagef("sandbox-api-key: pass - and the key on stdin, or set %s", config.EnvSandboxAPIKey)
 				}
-				if value, err = a.IO.ReadLine(); err != nil {
+				// On a terminal the key is typed without echo.
+				read := a.IO.ReadLine
+				if a.IO.InTTY() {
+					read = func() (string, error) { return a.IO.Secret("Sandbox API key", "") }
+				}
+				if value, err = read(); err != nil {
 					return err
 				}
 				if value == "" {

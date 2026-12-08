@@ -409,6 +409,12 @@ func TestConfigCommands(t *testing.T) {
 	if ctx := h.config().Context("dev"); ctx.SandboxAPIKey != testutil.SandboxAPIKey || ctx.SandboxDomain != testutil.SandboxDomain {
 		t.Errorf("after sandbox set: %+v", ctx)
 	}
+	// On a terminal the key is typed without echo.
+	h.tty, h.password, h.stdin = true, "typed-key", ""
+	if r := h.run("config", "set", "sandbox-api-key", "-"); r.code != 0 || h.config().Context("dev").SandboxAPIKey != "typed-key" || strings.Contains(r.out+r.err, "typed-key") {
+		t.Errorf("set sandbox-api-key on a terminal: %d %s %s", r.code, r.out, r.err)
+	}
+	h.tty, h.password = false, ""
 	for _, f := range []string{"table", "json", "yaml"} {
 		if r := h.run("config", "view", "-o", f); strings.Contains(r.out, testutil.SandboxAPIKey) || !strings.Contains(r.out, "REDACTED") {
 			t.Errorf("view -o %s leaks the sandbox key: %s", f, r.out)
