@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -183,6 +185,7 @@ func TestSandboxExec_RuntimeRefusals(t *testing.T) {
 		{"gone", testutil.Reply(http.StatusNotFound, `{"code":404,"message":"sandbox not found"}`), nil, exitcode.APIRefusal, "NOT_FOUND"},
 		{"forbidden", testutil.Reply(http.StatusForbidden, `{"code":403,"message":"no"}`), nil, exitcode.Auth, "AUTH"},
 		{"runtime down", testutil.Reply(http.StatusBadGateway, ``), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
+		{"unreadable success", testutil.Reply(http.StatusOK, `<html>`), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
 		{"busy", testutil.Reply(http.StatusTooManyRequests, `{"code":429,"message":"slow down"}`), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
 		{"agent unreachable", nil, connect.NewError(connect.CodeUnavailable, errors.New("no route")), exitcode.Unknown, "NO_USABLE_ANSWER"},
 		{"agent refuses", nil, connect.NewError(connect.CodeInvalidArgument, errors.New("bad cwd")), exitcode.APIRefusal, "SANDBOX_REFUSED"},
@@ -215,6 +218,32 @@ func TestSandboxExec_BrokenAfterStart(t *testing.T) {
 	}
 	if e := decode(t, r.err); e["code"] != exitcode.CodeOutcomeUnknown || strings.Contains(e["error"].(string), "retrying is safe") {
 		t.Errorf("stderr %v", e)
+	}
+}
+
+func TestSandboxExec_Interrupted(t *testing.T) {
+	// Ctrl-C while the command runs: it may still be running, exit 5.
+	h, _, rt := sandboxHarness(t)
+	rt.Stream(testutil.Run([]byte("working"), nil, 0)[:2], nil)
+	started := rt.Hold()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	h.ctx = ctx
+	go func() {
+		<-started
+		cancel(&signalCause{sig: os.Interrupt})
+	}()
+	r := h.run("sandbox", "exec", sandboxInstance, "-o", "json", "--", "make")
+	if r.code != exitcode.Unknown || !strings.Contains(r.err, "may still be running") {
+		t.Errorf("after start: code %d, stderr %s", r.code, r.err)
+	}
+
+	// Ctrl-C before anything ran: nothing to clean up, exit 130.
+	h, _, _ = sandboxHarness(t)
+	ctx, cancel = context.WithCancelCause(context.Background())
+	cancel(&signalCause{sig: os.Interrupt})
+	h.ctx = ctx
+	if r := h.run("sandbox", "exec", sandboxInstance, "--", "make"); r.code != exitcode.InterruptedSIGINT {
+		t.Errorf("before start: code %d, stderr %s", r.code, r.err)
 	}
 }
 

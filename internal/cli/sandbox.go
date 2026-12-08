@@ -182,11 +182,11 @@ func sandboxError(ctx context.Context, err error) error {
 	}
 	var apiErr *sandbox.APIError
 	if errors.As(err, &apiErr) {
-		// A refusal is named after its status (NOT_FOUND); "try again later"
-		// answers and 5xx are UNKNOWN, which the report turns into
-		// NO_USABLE_ANSWER.
+		// A refusal is named after its status (NOT_FOUND); an unreadable
+		// success, "try again later" answers and 5xx are UNKNOWN, which the
+		// report turns into NO_USABLE_ANSWER.
 		code := statusCode(apiErr.StatusCode)
-		if s := apiErr.StatusCode; s >= 500 || s == http.StatusRequestTimeout || s == http.StatusTooEarly || s == http.StatusTooManyRequests {
+		if s := apiErr.StatusCode; s < 400 || s >= 500 || s == http.StatusRequestTimeout || s == http.StatusTooEarly || s == http.StatusTooManyRequests {
 			code = "UNKNOWN"
 		}
 		msg := apiErr.Message

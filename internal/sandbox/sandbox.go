@@ -147,6 +147,9 @@ func (c *Client) Exec(ctx context.Context, sb *Sandbox, cmd string, args []strin
 	}
 	stream, err := client.Start(ctx, req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, &StreamError{Err: err}
+		}
 		return nil, err
 	}
 	defer func() { _ = stream.Close() }()
@@ -170,7 +173,9 @@ func (c *Client) Exec(ctx context.Context, sb *Sandbox, cmd string, args []strin
 	if err == nil {
 		err = errors.New("the agent closed the stream before the command ended")
 	}
-	if started {
+	// The start request was sent: cancelled before the first event, the
+	// command may still have started.
+	if started || ctx.Err() != nil {
 		return nil, &StreamError{Err: err}
 	}
 	return nil, err

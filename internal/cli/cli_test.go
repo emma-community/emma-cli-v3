@@ -29,6 +29,8 @@ type harness struct {
 	http     *http.Client
 	// configure, when set, adjusts the App before it runs.
 	configure func(*App)
+	// ctx, when set, is the context the command runs with.
+	ctx context.Context
 }
 
 type result struct {
@@ -62,7 +64,11 @@ func (h *harness) run(args ...string) result {
 	if h.configure != nil {
 		h.configure(app)
 	}
-	code := app.Run(context.Background(), args)
+	ctx := h.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	code := app.Run(ctx, args)
 	return result{out: out.String(), err: errBuf.String(), code: code}
 }
 

@@ -37,10 +37,13 @@ type SandboxRuntime struct {
 	// set fail the start.
 	events []*process.ProcessEvent
 	err    error
-	starts []*process.StartRequest
-	hosts  []string
-	keys   []string
-	tokens []string
+	// started, when set, is closed once the agent sent the events, and the
+	// stream then stays open until the client goes away.
+	started chan struct{}
+	starts  []*process.StartRequest
+	hosts   []string
+	keys    []string
+	tokens  []string
 }
 
 // NewSandboxRuntime starts a fake runtime whose sandbox SandboxID prints
@@ -90,6 +93,15 @@ func (rt *SandboxRuntime) Stream(evs []*process.ProcessEvent, err error) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.events, rt.err = evs, err
+}
+
+// Hold makes the agent keep the stream open after the events until the
+// client goes away; the returned channel is closed when the events are sent.
+func (rt *SandboxRuntime) Hold() <-chan struct{} {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.started = make(chan struct{})
+	return rt.started
 }
 
 // Starts are the start requests the agent got.
@@ -149,11 +161,11 @@ type fakeProcess struct {
 	rt *SandboxRuntime
 }
 
-func (f fakeProcess) Start(_ context.Context, req *connect.Request[process.StartRequest], s *connect.ServerStream[process.StartResponse]) error {
+func (f fakeProcess) Start(ctx context.Context, req *connect.Request[process.StartRequest], s *connect.ServerStream[process.StartResponse]) error {
 	f.rt.mu.Lock()
 	f.rt.starts = append(f.rt.starts, req.Msg)
 	f.rt.tokens = append(f.rt.tokens, req.Header().Get("X-Access-Token"))
-	evs, err := f.rt.events, f.rt.err
+	evs, err, started := f.rt.events, f.rt.err, f.rt.started
 	f.rt.mu.Unlock()
 	if req.Header().Get("X-Access-Token") != SandboxAccessToken {
 		return connect.NewError(connect.CodeUnauthenticated, nil)
@@ -162,6 +174,10 @@ func (f fakeProcess) Start(_ context.Context, req *connect.Request[process.Start
 		if err := s.Send(&process.StartResponse{Event: ev}); err != nil {
 			return err
 		}
+	}
+	if started != nil {
+		close(started)
+		<-ctx.Done()
 	}
 	return err
 }
