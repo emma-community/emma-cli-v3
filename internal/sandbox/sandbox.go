@@ -1,0 +1,209 @@
+// Package sandbox runs commands in a sandbox: a microVM that a sandbox order
+// created. It talks to two endpoints of the sandbox runtime:
+//
+//   - the API, https://api.{domain}: POST /v2/sandboxes/{id}/connect with the
+//     company's sandbox API key (X-API-Key) resumes a paused sandbox and
+//     returns its access token. The key can connect, but the runtime refuses
+//     it to create or delete a sandbox: that is done by order only.
+//   - the agent in the sandbox, https://49983-{id}.{domain}: the Process
+//     service of envd (connect protocol, envd/process), with the access token
+//     (X-Access-Token), starts the command and streams its output.
+package sandbox
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"connectrpc.com/connect"
+
+	"github.com/emma-community/emma-cli-v3/internal/sandbox/envd/process"
+	"github.com/emma-community/emma-cli-v3/internal/sandbox/envd/process/processconnect"
+)
+
+// envdPort is the port of the agent in every sandbox; the runtime's proxy
+// routes https://{port}-{sandbox id}.{domain} to it.
+const envdPort = 49983
+
+// Client calls the sandbox runtime of one domain with one API key.
+type Client struct {
+	// Domain is the runtime's base domain, e.g. sandbox.example.com.
+	Domain string
+	// APIKey is the company's sandbox API key; it is never printed.
+	APIKey string
+	// HTTP sends the requests; nil is http.DefaultClient.
+	HTTP *http.Client
+}
+
+// Sandbox is what a connect returns.
+type Sandbox struct {
+	SandboxID       string  `json:"sandboxID"`
+	EnvdAccessToken *string `json:"envdAccessToken,omitempty"`
+	// Domain, when the runtime returns it, is where the sandbox's traffic is
+	// served; it wins over the client's domain.
+	Domain *string `json:"domain,omitempty"`
+}
+
+// APIError is an answer of the runtime's API that is not a success.
+type APIError struct {
+	StatusCode int
+	Message    string
+}
+
+// Error returns the status and the runtime's message.
+func (e *APIError) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("sandbox API answered %d", e.StatusCode)
+	}
+	return fmt.Sprintf("sandbox API answered %d: %s", e.StatusCode, e.Message)
+}
+
+// StreamError is a failure after the command was started: it may have run,
+// in part or to the end.
+type StreamError struct{ Err error }
+
+// Error returns the cause's message.
+func (e *StreamError) Error() string {
+	return "the command was started, its outcome is unknown: " + e.Err.Error()
+}
+
+// Unwrap returns the cause.
+func (e *StreamError) Unwrap() error { return e.Err }
+
+func (c *Client) http() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return http.DefaultClient
+}
+
+// Connect resumes the sandbox if it is paused and returns its access token.
+// The sandbox's timeout is only extended (the runtime's default, 300 s).
+func (c *Client) Connect(ctx context.Context, sandboxID string) (*Sandbox, error) {
+	u := "https://api." + c.Domain + "/v2/sandboxes/" + url.PathEscape(sandboxID) + "/connect"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-API-Key", c.APIKey)
+	resp, err := c.http().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		var e struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(body, &e)
+		return nil, &APIError{StatusCode: resp.StatusCode, Message: e.Message}
+	}
+	var sb Sandbox
+	if err := json.Unmarshal(body, &sb); err != nil || sb.SandboxID == "" {
+		return nil, &APIError{StatusCode: resp.StatusCode, Message: "unreadable connect answer"}
+	}
+	return &sb, nil
+}
+
+// Result is how a command ended.
+type Result struct {
+	// ExitCode is the command's exit code; -1 when it did not exit by
+	// itself (a signal).
+	ExitCode int
+	// Exited reports whether the command exited by itself.
+	Exited bool
+	// Status is the agent's description of the end, e.g. "exit status 1".
+	Status string
+	// Error is what the agent reports went wrong, if anything.
+	Error string
+}
+
+// Exec runs cmd with args in sb, writing its stdout and stderr to the
+// writers as it runs. Stdin is closed. The command runs as it is, without a
+// shell: pass "sh", "-c", "…" for one.
+func (c *Client) Exec(ctx context.Context, sb *Sandbox, cmd string, args []string, stdout, stderr io.Writer) (*Result, error) {
+	domain := c.Domain
+	if sb.Domain != nil && *sb.Domain != "" {
+		domain = *sb.Domain
+	}
+	base := fmt.Sprintf("https://%d-%s.%s", envdPort, sb.SandboxID, domain)
+	client := processconnect.NewProcessClient(c.http(), base)
+	noStdin := false
+	req := connect.NewRequest(&process.StartRequest{
+		Process: &process.ProcessConfig{Cmd: cmd, Args: args},
+		Stdin:   &noStdin,
+	})
+	if sb.EnvdAccessToken != nil {
+		req.Header().Set("X-Access-Token", *sb.EnvdAccessToken)
+	}
+	stream, err := client.Start(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = stream.Close() }()
+	started := false
+	for stream.Receive() {
+		ev := stream.Msg().GetEvent()
+		switch {
+		case ev.GetStart() != nil:
+			started = true
+		case ev.GetData() != nil:
+			started = true
+			if err := write(ev.GetData(), stdout, stderr); err != nil {
+				return nil, err
+			}
+		case ev.GetEnd() != nil:
+			end := ev.GetEnd()
+			return &Result{ExitCode: int(end.GetExitCode()), Exited: end.GetExited(), Status: end.GetStatus(), Error: end.GetError()}, nil
+		}
+	}
+	err = stream.Err()
+	if err == nil {
+		err = errors.New("the agent closed the stream before the command ended")
+	}
+	if started {
+		return nil, &StreamError{Err: err}
+	}
+	return nil, err
+}
+
+func write(d *process.ProcessEvent_DataEvent, stdout, stderr io.Writer) error {
+	var err error
+	switch {
+	case d.GetStdout() != nil:
+		_, err = stdout.Write(d.GetStdout())
+	case d.GetStderr() != nil:
+		_, err = stderr.Write(d.GetStderr())
+	case d.GetPty() != nil:
+		_, err = stdout.Write(d.GetPty())
+	}
+	return err
+}
+
+// IsAuth reports whether err is the runtime refusing the key or the token.
+func IsAuth(err error) bool {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden
+	}
+	var cerr *connect.Error
+	if errors.As(err, &cerr) {
+		return cerr.Code() == connect.CodeUnauthenticated || cerr.Code() == connect.CodePermissionDenied
+	}
+	return false
+}
+
+// ValidDomain reports whether d is a bare domain name, without scheme, path
+// or port.
+func ValidDomain(d string) bool {
+	return d != "" && !strings.ContainsAny(d, "/:@ ") && !strings.HasPrefix(d, ".") && !strings.HasSuffix(d, ".")
+}

@@ -22,7 +22,17 @@ Behaviour changes:
   `addressSpace` placeholder. Plan check accepts a subnetwork without one,
   but Hetzner refuses it after the order is placed ("invalid subnetwork").
 
+- Exit code 7 `COMMAND_FAILED` is new: `emma sandbox exec` exits with it when
+  the command it ran exited non-zero or by a signal.
+
 Other changes:
+
+- `emma sandbox exec ID -- CMD [ARGS...]` runs a command in a sandbox (the
+  product `sandbox`) and streams its output; `-o json` prints
+  `{instanceId, sandboxId, exitCode, stdout, stderr}`. It needs the config
+  keys `sandbox-domain` and `sandbox-api-key` (`config set sandbox-api-key -`
+  reads the key from stdin) or `EMMA_SANDBOX_DOMAIN` and `EMMA_SANDBOX_API_KEY`.
+  The key is never printed.
 
 - Homebrew on macOS: the cask clears the quarantine flag after install. With
   v0.1.0, Gatekeeper killed `emma` on first run ("Apple could not verify").
