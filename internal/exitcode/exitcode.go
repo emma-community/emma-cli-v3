@@ -20,7 +20,7 @@
 //	                 408/425/429, an unreadable answer)
 //	6  Auth          no or wrong credentials, or the app lacks the permission
 //	                 (HTTP 401 or 403, token issue refused, unreadable token)
-//	7  CommandFailed a command run in a sandbox (emma sandbox exec) ended
+//	7  CommandFailed a command run in a microVM (emma microvm exec) ended
 //	                 with a non-zero exit code or by a signal
 //	130, 143         interrupted by SIGINT or SIGTERM before any write was
 //	                 sent (code INTERRUPTED): nothing was ordered. After a
@@ -57,7 +57,7 @@ const (
 	Timeout     = 4
 	Unknown     = 5
 	Auth        = 6
-	// CommandFailed is a command in a sandbox that ended non-zero.
+	// CommandFailed is a command in a microVM that ended non-zero.
 	CommandFailed = 7
 	// InterruptedSIGINT and InterruptedSIGTERM follow the shell's 128+signal
 	// convention: the process was interrupted before any write was sent.
@@ -122,7 +122,7 @@ func (e *PendingError) Error() string { return e.Msg }
 // Unwrap returns the cause.
 func (e *PendingError) Unwrap() error { return e.Err }
 
-// CommandError is a command run in a sandbox that ended with a non-zero exit
+// CommandError is a command run in a microVM that ended with a non-zero exit
 // code, or by a signal (ExitCode -1). It exits [CommandFailed]; Details carry
 // exitCode and the agent's status.
 type CommandError struct {
@@ -139,7 +139,7 @@ func (e *CommandError) Error() string {
 }
 
 // OutcomeUnknownError is a failure after a write was sent, whose outcome the
-// CLI cannot know: for example a command started in a sandbox whose output
+// CLI cannot know: for example a command started in a microVM whose output
 // stream broke. It exits [Unknown] with code OUTCOME_UNKNOWN.
 type OutcomeUnknownError struct {
 	Msg string

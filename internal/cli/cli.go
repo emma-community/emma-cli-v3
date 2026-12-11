@@ -161,7 +161,7 @@ func (a *App) Root() *cobra.Command {
 
 Every command takes -o json for programs; exit codes are a contract
 (0 ok, 1 usage, 2 API refusal, 3 order failed, 4 timeout, 5 outcome unknown,
-6 auth, 7 command in a sandbox failed). The CLI never prompts without a
+6 auth, 7 command in a microVM failed). The CLI never prompts without a
 terminal.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -189,7 +189,7 @@ terminal.`,
 	_ = root.RegisterFlagCompletionFunc("context", completion.ContextNames(a.loadConfig, -1))
 
 	root.AddCommand(a.authCmd(), a.configCmd(), a.whoamiCmd(), a.versionCmd(), a.completionCmd(),
-		a.productCmd(), a.providerCmd(), a.planCmd(), a.applyCmd(), a.orderCmd(), a.instanceCmd(), a.presetCmd(), a.sandboxCmd())
+		a.productCmd(), a.providerCmd(), a.planCmd(), a.applyCmd(), a.orderCmd(), a.instanceCmd(), a.presetCmd(), a.microVMCmd())
 	return root
 }
 

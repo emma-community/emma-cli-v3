@@ -17,31 +17,31 @@ import (
 	"github.com/emma-community/emma-cli-v3/internal/testutil"
 )
 
-const sandboxInstance = "00000000-0000-4000-8000-0000000005b0"
+const microVMInstance = "00000000-0000-4000-8000-0000000005b0"
 
-// sandboxHarness runs the CLI against the fake gateway, which holds the
-// sandbox instance, and the fake sandbox runtime, with the sandbox settings
+// microVMHarness runs the CLI against the fake gateway, which holds the
+// microVM instance, and the fake microVM runtime, with the microVM settings
 // in the environment.
-func sandboxHarness(t *testing.T) (*harness, *testutil.Gateway, *testutil.SandboxRuntime) {
+func microVMHarness(t *testing.T) (*harness, *testutil.Gateway, *testutil.MicroVMRuntime) {
 	t.Helper()
 	gw := testutil.NewGateway(t)
-	rt := testutil.NewSandboxRuntime(t)
-	gw.On("GET", "{scope}/product-instances/"+sandboxInstance, testutil.Reply(http.StatusOK, "instance-sandbox.json"))
+	rt := testutil.NewMicroVMRuntime(t)
+	gw.On("GET", "{scope}/product-instances/"+microVMInstance, testutil.Reply(http.StatusOK, "instance-microvm.json"))
 	gw.On("GET", "{scope}/product-instances/"+testutil.VMID, testutil.Reply(http.StatusOK, "instance-vm-on.json"))
 	h := newHarness(t)
 	h.http = rt.Client(gw)
 	h.env[emma.EnvAPIURL] = gw.URL()
 	h.env[emma.EnvClientID] = testutil.ClientID
 	h.env[emma.EnvClientSecret] = testutil.ClientSecret
-	h.env[config.EnvSandboxDomain] = testutil.SandboxDomain
-	h.env[config.EnvSandboxAPIKey] = testutil.SandboxAPIKey
+	h.env[config.EnvMicroVMDomain] = testutil.MicroVMDomain
+	h.env[config.EnvMicroVMAPIKey] = testutil.MicroVMAPIKey
 	return h, gw, rt
 }
 
-func TestSandboxExec_StreamsTheOutput(t *testing.T) {
-	h, _, rt := sandboxHarness(t)
+func TestMicroVMExec_StreamsTheOutput(t *testing.T) {
+	h, _, rt := microVMHarness(t)
 	rt.Stream(testutil.Run([]byte("hello\n"), []byte("warn\n"), 0), nil)
-	r := h.run("sandbox", "exec", sandboxInstance, "--", "sh", "-c", "echo hello; echo warn >&2")
+	r := h.run("microvm", "exec", microVMInstance, "--", "sh", "-c", "echo hello; echo warn >&2")
 	if r.code != 0 || r.out != "hello\n" || r.err != "warn\n" {
 		t.Fatalf("code %d, stdout %q, stderr %q", r.code, r.out, r.err)
 	}
@@ -50,37 +50,37 @@ func TestSandboxExec_StreamsTheOutput(t *testing.T) {
 		strings.Join(starts[0].GetProcess().GetArgs(), "|") != "-c|echo hello; echo warn >&2" {
 		t.Errorf("start %v", starts)
 	}
-	if keys := rt.Keys(); len(keys) != 1 || keys[0] != testutil.SandboxAPIKey {
+	if keys := rt.Keys(); len(keys) != 1 || keys[0] != testutil.MicroVMAPIKey {
 		t.Errorf("connect keys %q", keys)
 	}
-	if strings.Contains(r.out+r.err, testutil.SandboxAPIKey) || strings.Contains(strings.ToLower(r.out+r.err), "e2b") {
+	if strings.Contains(r.out+r.err, testutil.MicroVMAPIKey) || strings.Contains(strings.ToLower(r.out+r.err), "e2b") {
 		t.Errorf("output leaks the key or the runtime's name: %q %q", r.out, r.err)
 	}
 }
 
-func TestSandboxExec_JSON(t *testing.T) {
-	h, _, rt := sandboxHarness(t)
+func TestMicroVMExec_JSON(t *testing.T) {
+	h, _, rt := microVMHarness(t)
 	rt.Stream(testutil.Run([]byte("ok\n"), []byte("w"), 0), nil)
-	r := h.run("sandbox", "exec", sandboxInstance, "-o", "json", "--", "echo", "ok")
+	r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "echo", "ok")
 	if r.code != 0 || r.err != "" {
 		t.Fatalf("code %d: %s", r.code, r.err)
 	}
 	m := decode(t, r.out)
-	if m["instanceId"] != sandboxInstance || m["sandboxId"] != testutil.SandboxID || m["exitCode"] != float64(0) ||
+	if m["instanceId"] != microVMInstance || m["sandboxId"] != testutil.MicroVMID || m["exitCode"] != float64(0) ||
 		m["stdout"] != "ok\n" || m["stderr"] != "w" {
 		t.Errorf("document %v", m)
 	}
 }
 
-func TestSandboxExec_NonZeroExit(t *testing.T) {
-	h, _, rt := sandboxHarness(t)
+func TestMicroVMExec_NonZeroExit(t *testing.T) {
+	h, _, rt := microVMHarness(t)
 	rt.Stream(testutil.Run(nil, []byte("no such file\n"), 2), nil)
-	r := h.run("sandbox", "exec", sandboxInstance, "--", "ls", "/nope")
+	r := h.run("microvm", "exec", microVMInstance, "--", "ls", "/nope")
 	if r.code != exitcode.CommandFailed || !strings.Contains(r.err, "no such file\n") || !strings.Contains(r.err, "Error: the command exited with code 2") {
 		t.Fatalf("code %d, stderr %q", r.code, r.err)
 	}
 
-	r = h.run("sandbox", "exec", sandboxInstance, "-o", "json", "--", "ls", "/nope")
+	r = h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "ls", "/nope")
 	if r.code != exitcode.CommandFailed {
 		t.Fatalf("json: code %d", r.code)
 	}
@@ -93,48 +93,68 @@ func TestSandboxExec_NonZeroExit(t *testing.T) {
 	}
 }
 
-func TestSandboxExec_KilledBySignal(t *testing.T) {
-	h, _, rt := sandboxHarness(t)
+func TestMicroVMExec_KilledBySignal(t *testing.T) {
+	h, _, rt := microVMHarness(t)
 	evs := testutil.Run(nil, nil, -1)
 	end := evs[len(evs)-1].GetEnd()
 	end.Exited, end.Status, end.Error = false, "signal: killed", new("out of memory")
 	rt.Stream(evs, nil)
-	r := h.run("sandbox", "exec", sandboxInstance, "--", "big")
+	r := h.run("microvm", "exec", microVMInstance, "--", "big")
 	if r.code != exitcode.CommandFailed || !strings.Contains(r.err, "did not exit by itself: signal: killed out of memory") {
 		t.Errorf("code %d, stderr %q", r.code, r.err)
 	}
 }
 
-func TestSandboxExec_Usage(t *testing.T) {
-	h, _, _ := sandboxHarness(t)
+func TestMicroVMExec_Usage(t *testing.T) {
+	h, _, _ := microVMHarness(t)
 	for _, args := range [][]string{
-		{"sandbox", "exec", sandboxInstance},
-		{"sandbox", "exec", sandboxInstance, "echo", "ok"},
-		{"sandbox", "exec", "--", "echo"},
-		{"sandbox", "exec", sandboxInstance, "--"},
+		{"microvm", "exec", microVMInstance},
+		{"microvm", "exec", microVMInstance, "echo", "ok"},
+		{"microvm", "exec", "--", "echo"},
+		{"microvm", "exec", microVMInstance, "--"},
 	} {
 		if r := h.run(args...); r.code != exitcode.Usage || !strings.Contains(r.err, "want ID -- CMD") {
 			t.Errorf("%v: %d %s", args, r.code, r.err)
 		}
 	}
-	if r := h.run("sandbox", "exec", "not-a-uuid", "--", "echo"); r.code != exitcode.Usage {
+	if r := h.run("microvm", "exec", "not-a-uuid", "--", "echo"); r.code != exitcode.Usage {
 		t.Errorf("bad id: %d %s", r.code, r.err)
 	}
 }
 
-func TestSandboxExec_Settings(t *testing.T) {
-	h, _, rt := sandboxHarness(t)
-	delete(h.env, config.EnvSandboxDomain)
-	if r := h.run("sandbox", "exec", sandboxInstance, "--", "id"); r.code != exitcode.Usage || !strings.Contains(r.err, "emma config set sandbox-domain") {
+// The feature was never released: the sandbox names are gone with no alias.
+func TestMicroVM_OldNamesAreUnknown(t *testing.T) {
+	h, gw, _ := microVMHarness(t)
+	h.login(gw, "dev")
+	if r := h.run("sandbox", "exec", microVMInstance, "--", "id"); r.code != exitcode.Usage || !strings.Contains(r.err, "unknown command") {
+		t.Errorf("emma sandbox: %d %s", r.code, r.err)
+	}
+	for _, key := range []string{"sandbox-domain", "sandbox-api-key"} {
+		if r := h.run("config", "set", key, "x"); r.code != exitcode.Usage || !strings.Contains(r.err, "microvm-domain, microvm-api-key") {
+			t.Errorf("config set %s: %d %s", key, r.code, r.err)
+		}
+	}
+	// The old environment variables no longer configure anything.
+	delete(h.env, config.EnvMicroVMDomain)
+	h.env["EMMA_SANDBOX_DOMAIN"] = testutil.MicroVMDomain
+	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Usage || !strings.Contains(r.err, "emma config set microvm-domain") {
+		t.Errorf("EMMA_SANDBOX_DOMAIN: %d %s", r.code, r.err)
+	}
+}
+
+func TestMicroVMExec_Settings(t *testing.T) {
+	h, _, rt := microVMHarness(t)
+	delete(h.env, config.EnvMicroVMDomain)
+	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Usage || !strings.Contains(r.err, "emma config set microvm-domain") {
 		t.Errorf("no domain: %d %s", r.code, r.err)
 	}
-	h.env[config.EnvSandboxDomain] = "https://sandbox.test"
-	if r := h.run("sandbox", "exec", sandboxInstance, "--", "id"); r.code != exitcode.Usage || !strings.Contains(r.err, "bare domain") {
+	h.env[config.EnvMicroVMDomain] = "https://microvm.test"
+	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Usage || !strings.Contains(r.err, "bare domain") {
 		t.Errorf("bad domain: %d %s", r.code, r.err)
 	}
-	h.env[config.EnvSandboxDomain] = testutil.SandboxDomain
-	delete(h.env, config.EnvSandboxAPIKey)
-	if r := h.run("sandbox", "exec", sandboxInstance, "--", "id"); r.code != exitcode.Auth || !strings.Contains(r.err, "no sandbox API key") {
+	h.env[config.EnvMicroVMDomain] = testutil.MicroVMDomain
+	delete(h.env, config.EnvMicroVMAPIKey)
+	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Auth || !strings.Contains(r.err, "no microVM API key") {
 		t.Errorf("no key: %d %s", r.code, r.err)
 	}
 	if len(rt.Hosts()) != 0 {
@@ -144,29 +164,29 @@ func TestSandboxExec_Settings(t *testing.T) {
 	// The settings come from the context too; the environment wins.
 	h.writeConfig(&config.Config{CurrentContext: "dev", Contexts: []config.Context{{
 		Name: "dev", APIURL: h.env[emma.EnvAPIURL], ClientID: testutil.ClientID, ClientSecret: testutil.ClientSecret,
-		SandboxDomain: testutil.SandboxDomain, SandboxAPIKey: testutil.SandboxAPIKey,
+		MicroVMDomain: testutil.MicroVMDomain, MicroVMAPIKey: testutil.MicroVMAPIKey,
 	}}})
-	if r := h.run("sandbox", "exec", sandboxInstance, "--", "id"); r.code != 0 {
+	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != 0 {
 		t.Errorf("from the config: %d %s", r.code, r.err)
 	}
-	h.env[config.EnvSandboxAPIKey] = "wrong"
-	if r := h.run("sandbox", "exec", sandboxInstance, "--", "id"); r.code != exitcode.Auth || !strings.Contains(r.err, "refused the sandbox API key") {
+	h.env[config.EnvMicroVMAPIKey] = "wrong"
+	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Auth || !strings.Contains(r.err, "the microVM API refused the API key") {
 		t.Errorf("env wins: %d %s", r.code, r.err)
 	}
 	delete(h.env, emma.EnvClientSecret)
 	h.writeConfig(&config.Config{})
-	if r := h.run("sandbox", "exec", sandboxInstance, "--", "id"); r.code != exitcode.Auth || !strings.Contains(r.err, "not logged in") {
+	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Auth || !strings.Contains(r.err, "not logged in") {
 		t.Errorf("not logged in: %d %s", r.code, r.err)
 	}
 }
 
-func TestSandboxExec_NotASandbox(t *testing.T) {
-	h, _, rt := sandboxHarness(t)
-	r := h.run("sandbox", "exec", testutil.VMID, "-o", "json", "--", "id")
+func TestMicroVMExec_NotAMicroVM(t *testing.T) {
+	h, _, rt := microVMHarness(t)
+	r := h.run("microvm", "exec", testutil.VMID, "-o", "json", "--", "id")
 	if r.code != exitcode.APIRefusal {
 		t.Fatalf("code %d: %s", r.code, r.err)
 	}
-	if e := decode(t, r.err); e["code"] != "NOT_A_SANDBOX" || !strings.Contains(e["error"].(string), "no sandboxId attribute") {
+	if e := decode(t, r.err); e["code"] != "NOT_A_MICROVM" || !strings.Contains(e["error"].(string), "no sandboxId attribute") {
 		t.Errorf("stderr %v", e)
 	}
 	if len(rt.Hosts()) != 0 {
@@ -174,7 +194,7 @@ func TestSandboxExec_NotASandbox(t *testing.T) {
 	}
 }
 
-func TestSandboxExec_RuntimeRefusals(t *testing.T) {
+func TestMicroVMExec_RuntimeRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		connect http.HandlerFunc
@@ -182,23 +202,23 @@ func TestSandboxExec_RuntimeRefusals(t *testing.T) {
 		code    int
 		report  string
 	}{
-		{"gone", testutil.Reply(http.StatusNotFound, `{"code":404,"message":"sandbox not found"}`), nil, exitcode.APIRefusal, "NOT_FOUND"},
+		{"gone", testutil.Reply(http.StatusNotFound, `{"code":404,"message":"microVM not found"}`), nil, exitcode.APIRefusal, "NOT_FOUND"},
 		{"forbidden", testutil.Reply(http.StatusForbidden, `{"code":403,"message":"no"}`), nil, exitcode.Auth, "AUTH"},
 		{"runtime down", testutil.Reply(http.StatusBadGateway, ``), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
 		{"unreadable success", testutil.Reply(http.StatusOK, `<html>`), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
 		{"busy", testutil.Reply(http.StatusTooManyRequests, `{"code":429,"message":"slow down"}`), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
 		{"agent gone before the first event", nil, connect.NewError(connect.CodeUnavailable, errors.New("reset")), exitcode.Unknown, "OUTCOME_UNKNOWN"},
-		{"agent refuses", nil, connect.NewError(connect.CodeInvalidArgument, errors.New("bad cwd")), exitcode.APIRefusal, "SANDBOX_REFUSED"},
+		{"agent refuses", nil, connect.NewError(connect.CodeInvalidArgument, errors.New("bad cwd")), exitcode.APIRefusal, "MICROVM_REFUSED"},
 		{"agent token", nil, connect.NewError(connect.CodeUnauthenticated, errors.New("bad token")), exitcode.Auth, "AUTH"},
 	} {
-		h, _, rt := sandboxHarness(t)
+		h, _, rt := microVMHarness(t)
 		if tc.connect != nil {
 			rt.OnConnect(tc.connect)
 		}
 		if tc.stream != nil {
 			rt.Stream(nil, tc.stream)
 		}
-		r := h.run("sandbox", "exec", sandboxInstance, "-o", "json", "--", "id")
+		r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "id")
 		if r.code != tc.code {
 			t.Errorf("%s: code %d: %s", tc.name, r.code, r.err)
 			continue
@@ -210,18 +230,18 @@ func TestSandboxExec_RuntimeRefusals(t *testing.T) {
 	}
 
 	// An agent that cannot be reached never got the command.
-	h, _, rt := sandboxHarness(t)
+	h, _, rt := microVMHarness(t)
 	rt.Unreachable()
-	r := h.run("sandbox", "exec", sandboxInstance, "-o", "json", "--", "id")
+	r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "id")
 	if e := decode(t, r.err); r.code != exitcode.Unknown || e["code"] != "NO_USABLE_ANSWER" || !strings.Contains(e["error"].(string), "retrying is safe") {
 		t.Errorf("agent unreachable: %d %v", r.code, e)
 	}
 }
 
-func TestSandboxExec_BrokenAfterStart(t *testing.T) {
-	h, _, rt := sandboxHarness(t)
+func TestMicroVMExec_BrokenAfterStart(t *testing.T) {
+	h, _, rt := microVMHarness(t)
 	rt.Stream(testutil.Run([]byte("half"), nil, 0)[:2], connect.NewError(connect.CodeUnavailable, errors.New("agent gone")))
-	r := h.run("sandbox", "exec", sandboxInstance, "-o", "json", "--", "make")
+	r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make")
 	if r.code != exitcode.Unknown {
 		t.Fatalf("code %d: %s", r.code, r.err)
 	}
@@ -230,9 +250,9 @@ func TestSandboxExec_BrokenAfterStart(t *testing.T) {
 	}
 }
 
-func TestSandboxExec_Interrupted(t *testing.T) {
+func TestMicroVMExec_Interrupted(t *testing.T) {
 	// Ctrl-C while the command runs: it may still be running, exit 5.
-	h, _, rt := sandboxHarness(t)
+	h, _, rt := microVMHarness(t)
 	rt.Stream(testutil.Run([]byte("working"), nil, 0)[:2], nil)
 	started := rt.Hold()
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -241,17 +261,17 @@ func TestSandboxExec_Interrupted(t *testing.T) {
 		<-started
 		cancel(&signalCause{sig: os.Interrupt})
 	}()
-	r := h.run("sandbox", "exec", sandboxInstance, "-o", "json", "--", "make")
+	r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make")
 	if r.code != exitcode.Unknown || !strings.Contains(r.err, "may still be running") {
 		t.Errorf("after start: code %d, stderr %s", r.code, r.err)
 	}
 
 	// Ctrl-C before anything ran: nothing to clean up, exit 130.
-	h, _, _ = sandboxHarness(t)
+	h, _, _ = microVMHarness(t)
 	ctx, cancel = context.WithCancelCause(context.Background())
 	cancel(&signalCause{sig: os.Interrupt})
 	h.ctx = ctx
-	if r := h.run("sandbox", "exec", sandboxInstance, "--", "make"); r.code != exitcode.InterruptedSIGINT {
+	if r := h.run("microvm", "exec", microVMInstance, "--", "make"); r.code != exitcode.InterruptedSIGINT {
 		t.Errorf("before start: code %d, stderr %s", r.code, r.err)
 	}
 }

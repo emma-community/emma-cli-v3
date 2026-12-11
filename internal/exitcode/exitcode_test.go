@@ -67,7 +67,7 @@ func TestOf(t *testing.T) {
 		{"auth error", &AuthError{Err: errors.New("not logged in")}, Auth},
 		{"command failed", fmt.Errorf("exec: %w", &CommandError{ExitCode: 2}), CommandFailed},
 		{"command outcome unknown", &OutcomeUnknownError{Msg: "m", Err: errors.New("stream broke")}, Unknown},
-		{"no answer of another service", &NoAnswerError{Err: errors.New("sandbox agent: unavailable")}, Unknown},
+		{"no answer of another service", &NoAnswerError{Err: errors.New("microVM agent: unavailable")}, Unknown},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
