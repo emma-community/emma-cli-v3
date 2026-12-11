@@ -21,7 +21,7 @@ import (
 // Values of the fake microVM runtime.
 const (
 	MicroVMDomain      = "microvm.test"
-	MicroVMAPIKey      = "microvm-key-123"
+	MicroVMAPIKey      = "microvm-key-123" //nolint:gosec // the fake runtime's fake key
 	MicroVMID          = "isb7x2k9q0abc"
 	MicroVMAccessToken = "envd-token-456" //nolint:gosec // the fake runtime's fake token
 )

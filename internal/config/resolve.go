@@ -28,7 +28,7 @@ type Settings struct {
 // Environment variables of the microVM settings; each wins over the file.
 const (
 	EnvMicroVMDomain = "EMMA_MICROVM_DOMAIN"
-	EnvMicroVMAPIKey = "EMMA_MICROVM_API_KEY"
+	EnvMicroVMAPIKey = "EMMA_MICROVM_API_KEY" //nolint:gosec // an environment variable name, not a credential
 )
 
 // ErrNoContext is returned (wrapped) by [Resolve] for a --context that the

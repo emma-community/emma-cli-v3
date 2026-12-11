@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	apiKeyRefused  = "the microVM API refused the API key"
-	tokenRefused   = "the microVM agent refused the access token the API returned"
+	apiKeyRefused  = "the microVM API refused the API key"                         //nolint:gosec // an error message, not a credential
+	tokenRefused   = "the microVM agent refused the access token the API returned" //nolint:gosec // an error message, not a credential
 	connectNoReply = "the runtime did not answer the connect (it may have resumed the microVM); no command was started, so running it again is safe"
 )
 
