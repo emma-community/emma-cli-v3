@@ -1,14 +1,14 @@
-// Package sandbox runs commands in a sandbox: a microVM that a sandbox order
-// created. It talks to two endpoints of the sandbox runtime:
+// Package microvm runs commands in a microVM: a microVM that a microVM order
+// created. It talks to two endpoints of the microVM runtime:
 //
 //   - the API, https://api.{domain}: POST /v2/sandboxes/{id}/connect with the
-//     company's sandbox API key (X-API-Key) resumes a paused sandbox and
+//     company's microVM API key (X-API-Key) resumes a paused microVM and
 //     returns its access token. The key can connect, but the runtime refuses
-//     it to create or delete a sandbox: that is done by order only.
-//   - the agent in the sandbox, https://49983-{id}.{domain}: the Process
+//     it to create or delete a microVM: that is done by order only.
+//   - the agent in the microVM, https://49983-{id}.{domain}: the Process
 //     service of envd (connect protocol, envd/process), with the access token
 //     (X-Access-Token), starts the command and streams its output.
-package sandbox
+package microvm
 
 import (
 	"context"
@@ -24,30 +24,30 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/emma-community/emma-cli-v3/internal/sandbox/envd/process"
-	"github.com/emma-community/emma-cli-v3/internal/sandbox/envd/process/processconnect"
+	"github.com/emma-community/emma-cli-v3/internal/microvm/envd/process"
+	"github.com/emma-community/emma-cli-v3/internal/microvm/envd/process/processconnect"
 )
 
-// envdPort is the port of the agent in every sandbox; the runtime's proxy
-// routes https://{port}-{sandbox id}.{domain} to it.
+// envdPort is the port of the agent in every microVM; the runtime's proxy
+// routes https://{port}-{microVM id}.{domain} to it.
 const envdPort = 49983
 
-// Client calls the sandbox runtime of one domain with one API key.
+// Client calls the microVM runtime of one domain with one API key.
 type Client struct {
-	// Domain is the runtime's base domain, e.g. sandbox.example.com.
+	// Domain is the runtime's base domain, e.g. microvm.example.com.
 	Domain string
-	// APIKey is the company's sandbox API key; it is never printed.
+	// APIKey is the company's microVM API key; it is never printed.
 	APIKey string
 	// HTTP sends the requests; nil is a client with the SDK's connect and
 	// header timeouts. Redirects are never followed.
 	HTTP *http.Client
 }
 
-// Sandbox is what a connect returns.
-type Sandbox struct {
-	SandboxID       string  `json:"sandboxID"`
+// MicroVM is what a connect returns.
+type MicroVM struct {
+	MicroVMID       string  `json:"microVMID"`
 	EnvdAccessToken *string `json:"envdAccessToken,omitempty"`
-	// Domain, when the runtime returns it, is where the sandbox's traffic is
+	// Domain, when the runtime returns it, is where the microVM's traffic is
 	// served; it wins over the client's domain.
 	Domain *string `json:"domain,omitempty"`
 }
@@ -61,9 +61,9 @@ type APIError struct {
 // Error returns the status and the runtime's message.
 func (e *APIError) Error() string {
 	if e.Message == "" {
-		return fmt.Sprintf("sandbox API answered %d", e.StatusCode)
+		return fmt.Sprintf("microVM API answered %d", e.StatusCode)
 	}
-	return fmt.Sprintf("sandbox API answered %d: %s", e.StatusCode, e.Message)
+	return fmt.Sprintf("microVM API answered %d: %s", e.StatusCode, e.Message)
 }
 
 // StreamError is a failure after the command was started: it may have run,
@@ -88,7 +88,7 @@ var transport = func() *http.Transport {
 	return t
 }()
 
-// connectTimeout bounds a connect, which may resume a paused sandbox.
+// connectTimeout bounds a connect, which may resume a paused microVM.
 const connectTimeout = 2 * time.Minute
 
 // http is the client the requests go with. It follows no redirect: the API
@@ -102,12 +102,12 @@ func (c *Client) http() *http.Client {
 	return &hc
 }
 
-// Connect resumes the sandbox if it is paused and returns its access token.
-// The sandbox's timeout is only extended (the runtime's default, 300 s).
-func (c *Client) Connect(ctx context.Context, sandboxID string) (*Sandbox, error) {
+// Connect resumes the microVM if it is paused and returns its access token.
+// The microVM's timeout is only extended (the runtime's default, 300 s).
+func (c *Client) Connect(ctx context.Context, microVMID string) (*MicroVM, error) {
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	u := "https://api." + c.Domain + "/v2/sandboxes/" + url.PathEscape(sandboxID) + "/connect"
+	u := "https://api." + c.Domain + "/v2/sandboxes/" + url.PathEscape(microVMID) + "/connect"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, http.NoBody)
 	if err != nil {
 		return nil, err
@@ -130,8 +130,8 @@ func (c *Client) Connect(ctx context.Context, sandboxID string) (*Sandbox, error
 		_ = json.Unmarshal(body, &e)
 		return nil, &APIError{StatusCode: resp.StatusCode, Message: e.Message}
 	}
-	var sb Sandbox
-	if err := json.Unmarshal(body, &sb); err != nil || sb.SandboxID == "" {
+	var sb MicroVM
+	if err := json.Unmarshal(body, &sb); err != nil || sb.MicroVMID == "" {
 		return nil, &APIError{StatusCode: resp.StatusCode, Message: "unreadable connect answer"}
 	}
 	return &sb, nil
@@ -153,12 +153,12 @@ type Result struct {
 // Exec runs cmd with args in sb, writing its stdout and stderr to the
 // writers as it runs. Stdin is closed. The command runs as it is, without a
 // shell: pass "sh", "-c", "…" for one.
-func (c *Client) Exec(ctx context.Context, sb *Sandbox, cmd string, args []string, stdout, stderr io.Writer) (*Result, error) {
+func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []string, stdout, stderr io.Writer) (*Result, error) {
 	domain := c.Domain
 	if sb.Domain != nil && *sb.Domain != "" {
 		domain = *sb.Domain
 	}
-	base := fmt.Sprintf("https://%d-%s.%s", envdPort, sb.SandboxID, domain)
+	base := fmt.Sprintf("https://%d-%s.%s", envdPort, sb.MicroVMID, domain)
 	client := processconnect.NewProcessClient(c.http(), base)
 	noStdin := false
 	req := connect.NewRequest(&process.StartRequest{

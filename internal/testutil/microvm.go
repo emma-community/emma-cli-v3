@@ -14,22 +14,22 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/emma-community/emma-cli-v3/internal/sandbox/envd/process"
-	"github.com/emma-community/emma-cli-v3/internal/sandbox/envd/process/processconnect"
+	"github.com/emma-community/emma-cli-v3/internal/microvm/envd/process"
+	"github.com/emma-community/emma-cli-v3/internal/microvm/envd/process/processconnect"
 )
 
-// Values of the fake sandbox runtime.
+// Values of the fake microVM runtime.
 const (
-	SandboxDomain      = "sandbox.test"
-	SandboxAPIKey      = "sandbox-key-123"
-	SandboxID          = "isb7x2k9q0abc"
-	SandboxAccessToken = "envd-token-456" //nolint:gosec // the fake runtime's fake token
+	MicroVMDomain      = "microvm.test"
+	MicroVMAPIKey      = "microvm-key-123"
+	MicroVMID          = "isb7x2k9q0abc"
+	MicroVMAccessToken = "envd-token-456" //nolint:gosec // the fake runtime's fake token
 )
 
-// SandboxRuntime is a fake sandbox runtime: its API (api.{domain}) and the
-// agent of its sandbox ({port}-{id}.{domain}) on one server, told apart by
+// MicroVMRuntime is a fake microVM runtime: its API (api.{domain}) and the
+// agent of its microVM ({port}-{id}.{domain}) on one server, told apart by
 // the Host header.
-type SandboxRuntime struct {
+type MicroVMRuntime struct {
 	Server *httptest.Server
 
 	mu sync.Mutex
@@ -50,11 +50,11 @@ type SandboxRuntime struct {
 	tokens      []string
 }
 
-// NewSandboxRuntime starts a fake runtime whose sandbox SandboxID prints
+// NewMicroVMRuntime starts a fake runtime whose microVM MicroVMID prints
 // "ok\n" and exits 0; closed when t ends.
-func NewSandboxRuntime(t testing.TB) *SandboxRuntime {
+func NewMicroVMRuntime(t testing.TB) *MicroVMRuntime {
 	t.Helper()
-	rt := &SandboxRuntime{events: Run([]byte("ok\n"), nil, 0)}
+	rt := &MicroVMRuntime{events: Run([]byte("ok\n"), nil, 0)}
 	envdPath, envd := processconnect.NewProcessHandler(fakeProcess{rt: rt})
 	mux := http.NewServeMux()
 	mux.Handle(envdPath, envd)
@@ -86,14 +86,14 @@ func Run(stdout, stderr []byte, code int32) []*process.ProcessEvent {
 }
 
 // OnConnect makes h answer the connect calls.
-func (rt *SandboxRuntime) OnConnect(h http.HandlerFunc) {
+func (rt *MicroVMRuntime) OnConnect(h http.HandlerFunc) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.connect = h
 }
 
 // Stream makes the agent stream evs for every start, or fail it with err.
-func (rt *SandboxRuntime) Stream(evs []*process.ProcessEvent, err error) {
+func (rt *MicroVMRuntime) Stream(evs []*process.ProcessEvent, err error) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.events, rt.err = evs, err
@@ -101,7 +101,7 @@ func (rt *SandboxRuntime) Stream(evs []*process.ProcessEvent, err error) {
 
 // Unreachable makes connecting to the agent fail, as when its host does not
 // answer.
-func (rt *SandboxRuntime) Unreachable() {
+func (rt *MicroVMRuntime) Unreachable() {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.unreachable = true
@@ -109,7 +109,7 @@ func (rt *SandboxRuntime) Unreachable() {
 
 // Hold makes the agent keep the stream open after the events until the
 // client goes away; the returned channel is closed when the events are sent.
-func (rt *SandboxRuntime) Hold() <-chan struct{} {
+func (rt *MicroVMRuntime) Hold() <-chan struct{} {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.started = make(chan struct{})
@@ -117,14 +117,14 @@ func (rt *SandboxRuntime) Hold() <-chan struct{} {
 }
 
 // Starts are the start requests the agent got.
-func (rt *SandboxRuntime) Starts() []*process.StartRequest {
+func (rt *MicroVMRuntime) Starts() []*process.StartRequest {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	return append([]*process.StartRequest(nil), rt.starts...)
 }
 
 // Hosts are the Host headers of every request, in order.
-func (rt *SandboxRuntime) Hosts() []string {
+func (rt *MicroVMRuntime) Hosts() []string {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	return append([]string(nil), rt.hosts...)
@@ -132,20 +132,20 @@ func (rt *SandboxRuntime) Hosts() []string {
 
 // Keys are the X-API-Key headers of the connect calls; Tokens the
 // X-Access-Token headers of the starts.
-func (rt *SandboxRuntime) Keys() []string {
+func (rt *MicroVMRuntime) Keys() []string {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	return append([]string(nil), rt.keys...)
 }
 
 // Tokens are the X-Access-Token headers of the starts.
-func (rt *SandboxRuntime) Tokens() []string {
+func (rt *MicroVMRuntime) Tokens() []string {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	return append([]string(nil), rt.tokens...)
 }
 
-func (rt *SandboxRuntime) serveConnect(w http.ResponseWriter, r *http.Request) {
+func (rt *MicroVMRuntime) serveConnect(w http.ResponseWriter, r *http.Request) {
 	rt.mu.Lock()
 	rt.keys = append(rt.keys, r.Header.Get("X-API-Key"))
 	h := rt.connect
@@ -154,23 +154,23 @@ func (rt *SandboxRuntime) serveConnect(w http.ResponseWriter, r *http.Request) {
 		h(w, r)
 		return
 	}
-	if r.Header.Get("X-API-Key") != SandboxAPIKey {
+	if r.Header.Get("X-API-Key") != MicroVMAPIKey {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"code": 401, "message": "Invalid API key"})
 		return
 	}
-	if r.PathValue("id") != SandboxID {
-		writeJSON(w, http.StatusNotFound, map[string]any{"code": 404, "message": "sandbox \"" + r.PathValue("id") + "\" doesn't exist"})
+	if r.PathValue("id") != MicroVMID {
+		writeJSON(w, http.StatusNotFound, map[string]any{"code": 404, "message": "microVM \"" + r.PathValue("id") + "\" doesn't exist"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sandboxID": SandboxID, "templateID": "base", "clientID": "00000000", "envdVersion": "0.2.0",
-		"envdAccessToken": SandboxAccessToken,
+		"microVMID": MicroVMID, "templateID": "base", "clientID": "00000000", "envdVersion": "0.2.0",
+		"envdAccessToken": MicroVMAccessToken,
 	})
 }
 
 type fakeProcess struct {
 	processconnect.UnimplementedProcessHandler
-	rt *SandboxRuntime
+	rt *MicroVMRuntime
 }
 
 func (f fakeProcess) Start(ctx context.Context, req *connect.Request[process.StartRequest], s *connect.ServerStream[process.StartResponse]) error {
@@ -179,7 +179,7 @@ func (f fakeProcess) Start(ctx context.Context, req *connect.Request[process.Sta
 	f.rt.tokens = append(f.rt.tokens, req.Header().Get("X-Access-Token"))
 	evs, err, started := f.rt.events, f.rt.err, f.rt.started
 	f.rt.mu.Unlock()
-	if req.Header().Get("X-Access-Token") != SandboxAccessToken {
+	if req.Header().Get("X-Access-Token") != MicroVMAccessToken {
 		return connect.NewError(connect.CodeUnauthenticated, nil)
 	}
 	for _, ev := range evs {
@@ -196,17 +196,17 @@ func (f fakeProcess) Start(ctx context.Context, req *connect.Request[process.Sta
 
 // Client returns an HTTP client that sends requests for the runtime's
 // domain to the runtime, keeping their Host, and every other request to gw.
-func (rt *SandboxRuntime) Client(gw *Gateway) *http.Client {
-	return &http.Client{Transport: sandboxRoute{rt: rt, gw: gw.Client().Transport}}
+func (rt *MicroVMRuntime) Client(gw *Gateway) *http.Client {
+	return &http.Client{Transport: microVMRoute{rt: rt, gw: gw.Client().Transport}}
 }
 
-type sandboxRoute struct {
-	rt *SandboxRuntime
+type microVMRoute struct {
+	rt *MicroVMRuntime
 	gw http.RoundTripper
 }
 
-func (s sandboxRoute) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !strings.HasSuffix(req.URL.Hostname(), "."+SandboxDomain) {
+func (s microVMRoute) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !strings.HasSuffix(req.URL.Hostname(), "."+MicroVMDomain) {
 		return s.gw.RoundTrip(req)
 	}
 	s.rt.mu.Lock()

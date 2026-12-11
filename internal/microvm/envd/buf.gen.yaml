@@ -10,4 +10,4 @@ plugins:
 managed:
   enabled: true
   go_package_prefix:
-    default: github.com/emma-community/emma-cli-v3/internal/sandbox/envd
+    default: github.com/emma-community/emma-cli-v3/internal/microvm/envd

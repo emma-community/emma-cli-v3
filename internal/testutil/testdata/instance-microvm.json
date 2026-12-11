@@ -1,7 +1,7 @@
 {
  "instance": {
   "productInstanceId": "00000000-0000-4000-8000-0000000005b0",
-  "productKey": "sandbox",
+  "productKey": "micro-vm",
   "nodeVersionId": "00000000-0000-4000-8000-0000000005b1",
   "status": "ACTIVE",
   "projectGroupId": "22222222-2222-4222-8222-222222222222",
