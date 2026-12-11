@@ -170,7 +170,7 @@ func TestMicroVMExec_Settings(t *testing.T) {
 		t.Errorf("from the config: %d %s", r.code, r.err)
 	}
 	h.env[config.EnvMicroVMAPIKey] = "wrong"
-	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Auth || !strings.Contains(r.err, "refused the microVM API key") {
+	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Auth || !strings.Contains(r.err, "the microVM API refused the API key") {
 		t.Errorf("env wins: %d %s", r.code, r.err)
 	}
 	delete(h.env, emma.EnvClientSecret)

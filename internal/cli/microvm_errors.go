@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"connectrpc.com/connect"
@@ -13,6 +14,12 @@ import (
 
 	"github.com/emma-community/emma-cli-v3/internal/exitcode"
 	"github.com/emma-community/emma-cli-v3/internal/microvm"
+)
+
+const (
+	msgAPIKeyRefused   = "the microVM API refused the API key"
+	msgTokenRefused    = "the microVM agent refused the access token the API returned"
+	msgConnectNoAnswer = "the runtime did not answer the connect (it may have resumed the microVM); no command was started, so running it again is safe"
 )
 
 // microVMError maps a failure of the microVM runtime to the CLI's exit codes:
@@ -31,11 +38,12 @@ func microVMError(ctx context.Context, err error) error {
 	if cancelled(ctx, err) {
 		return err
 	}
-	if microvm.IsAuth(err) {
-		return &exitcode.AuthError{Err: fmt.Errorf("the microVM runtime refused the microVM API key: %w", err)}
-	}
 	var apiErr *microvm.APIError
 	if errors.As(err, &apiErr) {
+		// The API refused the key: only the connect call goes to the API.
+		if s := apiErr.StatusCode; s == http.StatusUnauthorized || s == http.StatusForbidden {
+			return &exitcode.AuthError{Err: fmt.Errorf("%s: %w", msgAPIKeyRefused, err)}
+		}
 		// A refusal is named after its status (NOT_FOUND); an unreadable
 		// success, "try again later" answers and 5xx are UNKNOWN, which the
 		// report turns into NO_USABLE_ANSWER.
@@ -52,6 +60,10 @@ func microVMError(ctx context.Context, err error) error {
 	}
 	var cerr *connect.Error
 	if errors.As(err, &cerr) {
+		// The agent refused the token the API returned: the key was fine.
+		if c := cerr.Code(); c == connect.CodeUnauthenticated || c == connect.CodePermissionDenied {
+			return &exitcode.AuthError{Err: fmt.Errorf("%s: %w", msgTokenRefused, err)}
+		}
 		switch cerr.Code() {
 		case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeResourceExhausted,
 			connect.CodeInternal, connect.CodeUnknown, connect.CodeAborted:
@@ -59,6 +71,12 @@ func microVMError(ctx context.Context, err error) error {
 		}
 		return &exitcode.RefusedError{Code: "MICROVM_REFUSED", Msg: "microVM agent refused the command: " + err.Error(),
 			Details: map[string]any{"code": cerr.Code().String()}}
+	}
+	// What is left of a transport failure is the connect call: the agent's
+	// calls fail as connect errors, so no command was started.
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		return &exitcode.NoAnswerError{Err: fmt.Errorf("%s: %w", msgConnectNoAnswer, err)}
 	}
 	return err
 }
