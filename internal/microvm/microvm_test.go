@@ -135,7 +135,7 @@ func TestConnect_Refusals(t *testing.T) {
 		t.Errorf("wrong key: %v", err)
 	}
 
-	rt.OnConnect(testutil.Reply(http.StatusCreated, `{"microVMID":"`+testutil.MicroVMID+`"}`))
+	rt.OnConnect(testutil.Reply(http.StatusCreated, `{"sandboxID":"`+testutil.MicroVMID+`"}`))
 	if sb, err := c.Connect(context.Background(), testutil.MicroVMID); err != nil || sb.MicroVMID != testutil.MicroVMID || sb.EnvdAccessToken != nil {
 		t.Errorf("resumed: %+v %v", sb, err)
 	}

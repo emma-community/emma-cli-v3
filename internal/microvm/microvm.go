@@ -45,7 +45,8 @@ type Client struct {
 
 // MicroVM is what a connect returns.
 type MicroVM struct {
-	MicroVMID       string  `json:"microVMID"`
+	// runtime wire name: the e2b runtime still calls it sandboxID; the CLI calls it microVM.
+	MicroVMID       string  `json:"sandboxID"`
 	EnvdAccessToken *string `json:"envdAccessToken,omitempty"`
 	// Domain, when the runtime returns it, is where the microVM's traffic is
 	// served; it wins over the client's domain.
