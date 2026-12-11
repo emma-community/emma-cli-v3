@@ -201,3 +201,25 @@ func TestIsAuth(t *testing.T) {
 		t.Error("IsAuth")
 	}
 }
+
+// TestConnectDecodesRuntimeWireBody pins the runtime's own key names: the
+// e2b runtime answers a connect with api.Sandbox, whose ID is "sandboxID".
+func TestConnectDecodesRuntimeWireBody(t *testing.T) {
+	const golden = `{"sandboxID":"isb7x2k9q0abc","templateID":"base","clientID":"00000000",` +
+		`"envdVersion":"0.2.0","envdAccessToken":"envd-token-456","domain":"edge.microvm.test"}`
+	c, rt := newClient(t)
+	rt.OnConnect(testutil.Reply(http.StatusOK, golden))
+	vm, err := c.Connect(context.Background(), "isb7x2k9q0abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vm.MicroVMID != "isb7x2k9q0abc" {
+		t.Errorf("id %q", vm.MicroVMID)
+	}
+	if vm.EnvdAccessToken == nil || *vm.EnvdAccessToken != "envd-token-456" {
+		t.Errorf("token %v", vm.EnvdAccessToken)
+	}
+	if vm.Domain == nil || *vm.Domain != "edge.microvm.test" {
+		t.Errorf("domain %v", vm.Domain)
+	}
+}

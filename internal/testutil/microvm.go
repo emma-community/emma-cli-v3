@@ -163,8 +163,9 @@ func (rt *MicroVMRuntime) serveConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"microVMID": MicroVMID, "templateID": "base", "clientID": "00000000", "envdVersion": "0.2.0",
-		"envdAccessToken": MicroVMAccessToken,
+		// The runtime's api.Sandbox keys: the runtime still says sandboxID.
+		"sandboxID": MicroVMID, "templateID": "base", "clientID": "00000000", "envdVersion": "0.2.0",
+		"envdAccessToken": MicroVMAccessToken, "domain": MicroVMDomain,
 	})
 }
 
