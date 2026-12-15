@@ -31,7 +31,9 @@ Behaviour changes:
   stderr and adds `"truncated": true` when it dropped the rest (the key is
   absent otherwise). A connect refused with HTTP 400 or 409 adds what it usually
   means (the microVM's lifetime limit, the microVM is not running) after the
-  runtime's message.
+  runtime's message. A connect answered with HTTP 404 (code `NOT_FOUND`, exit
+  unchanged) adds that the microVM is killed: it was deleted or its time ran
+  out. A connect resumes a paused microVM, so a 404 means it no longer exists.
 - `emma microvm exec`: Ctrl-C or SIGTERM while the command runs now
   terminates the command in the microVM (SIGTERM, SIGKILL 5 s later) and
   exits 130 or 143 `INTERRUPTED` with `details.killed` true; before, the

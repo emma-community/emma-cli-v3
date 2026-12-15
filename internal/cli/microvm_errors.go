@@ -21,8 +21,10 @@ const (
 	msgTokenRefused  = "the microVM agent refused the access token the API returned" //nolint:gosec // an error message, not a credential
 	msgNotStarted    = "the runtime reports that nothing was started in the microVM; verify before re-running a command that is not idempotent"
 	// What the runtime's 400 and 409 on a connect usually mean; added after its own message.
-	hintLimit          = "the microVM may have reached its maximum lifetime (its own or the team's limit)"
-	hintNotRunning     = "the microVM is not running"
+	hintLimit      = "the microVM may have reached its maximum lifetime (its own or the team's limit)"
+	hintNotRunning = "the microVM is not running"
+	// A connect resumes a paused microVM, so a 404 means it no longer exists: killed, or its time (lifetime or paused retention) ran out.
+	hintKilled         = "the microVM is killed: it was deleted or its time ran out"
 	msgConnectNoAnswer = "the runtime did not answer the connect (it may have resumed the microVM); no command was started"
 	// What a broken stream may mean, with and without a refused extension of the microVM's lifetime.
 	hintPaused      = "the microVM may have paused"
@@ -89,6 +91,8 @@ func microVMError(ctx context.Context, err error) error {
 			msg += "; " + hintLimit
 		case http.StatusConflict:
 			msg += "; " + hintNotRunning
+		case http.StatusNotFound:
+			msg += "; " + hintKilled
 		}
 		return &emma.APIError{StatusCode: apiErr.StatusCode, Code: code,
 			Message: "microVM runtime: " + msg, Method: http.MethodPost, Path: "/v2/sandboxes/{id}/connect"}
