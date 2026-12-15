@@ -58,6 +58,8 @@ Other changes:
   each attribute once, required ones first, and counts the rest past about 60
   characters (`+17 more (-o json lists them)`); it left out no key before and
   ran to about 500 columns for a machine.
+- Built with Go 1.27 (toolchain go1.27.5) and `emma-go-sdk-v3` v0.3.0; no
+  change in behaviour.
 
 ## v0.1.0 (2026-12-07)
 
