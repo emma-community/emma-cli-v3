@@ -171,6 +171,49 @@ func TestMicroVMExec_RefreshWarningInTheDocument(t *testing.T) {
 	}
 }
 
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
+
+// Output the CLI cannot write ends the command: exit 5 OUTCOME_UNKNOWN naming
+// the write error. A broken pipe (the reader gone, with SIGPIPE ignored) keeps
+// its plain error: exit 1, nothing signalled.
+func TestMicroVMExec_WriteErrorKills(t *testing.T) {
+	for _, tc := range []struct {
+		err     error
+		code    int
+		signals int
+		msg     string
+	}{
+		{syscall.ENOSPC, exitcode.Unknown, 1, "could not write the command's output (no space left on device); the command was terminated"},
+		{syscall.EPIPE, 1, 0, "broken pipe"}, // a plain error: exit 1
+	} {
+		h, _, rt, _ := clockedHarness(t)
+		clock := h.configure
+		h.configure = func(a *App) {
+			clock(a)
+			a.IO.Out = failingWriter{tc.err}
+		}
+		r := awaitRun(t, runAsync(h, "microvm", "exec", microVMInstance, "--", "make"))
+		if r.code != tc.code || !strings.Contains(r.err, tc.msg) {
+			t.Errorf("%v: code %d, stderr %q", tc.err, r.code, r.err)
+		}
+		if s := rt.Signals(); len(s) != tc.signals {
+			t.Errorf("%v: signals %v", tc.err, s)
+		}
+	}
+	h, _, _, _ := clockedHarness(t)
+	clock := h.configure
+	h.configure = func(a *App) {
+		clock(a)
+		a.IO.Out = failingWriter{syscall.ENOSPC}
+	}
+	r := awaitRun(t, runAsync(h, "microvm", "exec", microVMInstance, "-o", "name", "--", "make"))
+	if r.code != exitcode.Unknown {
+		t.Errorf("-o name: code %d, stderr %q", r.code, r.err)
+	}
+}
+
 // A stream that breaks after a refused refresh names the refusal; any other
 // break says the microVM may have paused.
 func TestMicroVMExec_PausedMidRunHint(t *testing.T) {

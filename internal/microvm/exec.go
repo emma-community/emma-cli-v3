@@ -75,6 +75,27 @@ func (e *UnkilledError) Error() string {
 // Unwrap returns the cause.
 func (e *UnkilledError) Unwrap() error { return e.Err }
 
+// OutputError is a command whose output the CLI could not write. The CLI
+// then ended it: Kill is how that went, a [KilledError] or an
+// [UnkilledError], or nil when the command ended before it was signalled.
+type OutputError struct {
+	Err  error
+	Kill error
+}
+
+// Error names the write error and how the command ended.
+func (e *OutputError) Error() string {
+	end := "the command ended before it was signalled"
+	if e.Kill != nil {
+		end = e.Kill.Error()
+	}
+	return "could not write the command's output (" + e.Err.Error() + "); " + end
+}
+
+// Unwrap returns the write error only: the kill is the CLI's, not the
+// user's or --timeout's.
+func (e *OutputError) Unwrap() error { return e.Err }
+
 // signalTimeout bounds one signal the CLI sends to the agent.
 const signalTimeout = 5 * time.Second
 

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -35,6 +37,8 @@ type execHarness struct {
 
 	// started is closed once a held command runs in the agent.
 	started <-chan struct{}
+	// out, when set, takes the command's output in place of the run's buffer.
+	out io.Writer
 
 	mu    sync.Mutex
 	warns []string
@@ -83,9 +87,13 @@ func (h *execHarness) start(ctx context.Context, opts microvm.ExecOptions) *exec
 // startOn runs Exec on sb in the background.
 func (h *execHarness) startOn(ctx context.Context, sb *microvm.MicroVM, opts microvm.ExecOptions) *execRun {
 	r := &execRun{done: make(chan struct{})}
+	out := io.Writer(&r.out)
+	if h.out != nil {
+		out = h.out
+	}
 	go func() {
 		defer close(r.done)
-		r.res, r.err = h.c.Exec(ctx, sb, "make", nil, &r.out, &r.out, opts)
+		r.res, r.err = h.c.Exec(ctx, sb, "make", nil, out, out, opts)
 	}()
 	if h.started != nil {
 		// A held command runs in the agent before the test moves the clock:
@@ -769,6 +777,78 @@ func TestExec_RefreshFailuresUntilTheDeadline(t *testing.T) {
 	}
 	if w := h.warnings(); len(w) != 1 || !strings.Contains(w[0], "500") {
 		t.Errorf("warnings %q: want one", w)
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
+
+// An output the CLI cannot write ends the command, as a timeout does: the
+// error names the write error and how the kill went. A broken pipe is the
+// reader gone, and only returns its error.
+func TestExec_WriteErrorKills(t *testing.T) {
+	noSuchProcess := connect.NewError(connect.CodeNotFound, errors.New("process not found"))
+	for _, tc := range []struct {
+		name string
+		// arrange sets up the runtime; then the test moves the clock by advance
+		// and pushes push, when set.
+		arrange func(rt *testutil.MicroVMRuntime)
+		advance []time.Duration
+		push    *process.ProcessEvent
+		// kill checks the outcome of the kill the error carries.
+		kill    func(error) bool
+		signals int
+	}{
+		{"confirmed", func(*testutil.MicroVMRuntime) {}, nil, nil,
+			func(err error) bool { return errors.As(err, new(*microvm.KilledError)) }, 1},
+		{"not confirmed", func(rt *testutil.MicroVMRuntime) {
+			rt.Ignore(process.Signal_SIGNAL_SIGTERM, process.Signal_SIGNAL_SIGKILL)
+		}, []time.Duration{microvm.KillGrace, microvm.KillConfirm}, nil,
+			func(err error) bool { return errors.As(err, new(*microvm.UnkilledError)) }, 2},
+		{"ended by itself", func(rt *testutil.MicroVMRuntime) { rt.FailSignals(noSuchProcess) }, nil, end(0, true, "exit status 0"),
+			func(err error) bool { return err == nil }, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newExecHarness(t)
+			h.out = failingWriter{syscall.ENOSPC}
+			h.rt.Stream(testutil.Run([]byte("working"), nil, 0)[:2], nil)
+			h.started = h.rt.Hold()
+			tc.arrange(h.rt)
+			r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+			eventually(t, func() bool { return len(h.rt.Signals()) == 1 }, "the SIGTERM")
+			for _, d := range tc.advance {
+				h.fc.AwaitTimer(t, d)
+				h.fc.Advance(d)
+			}
+			if tc.push != nil {
+				h.rt.Push(tc.push)
+			}
+			_, err := r.wait(t, h)
+			var oe *microvm.OutputError
+			if !errors.As(err, &oe) || !errors.Is(err, syscall.ENOSPC) || !tc.kill(oe.Kill) {
+				t.Fatalf("%T %v", err, err)
+			}
+			if errors.As(err, new(*microvm.KilledError)) {
+				t.Errorf("%v: unwraps to a KilledError, the CLI would read it as a timeout or a signal", err)
+			}
+			if s := h.rt.Signals(); len(s) != tc.signals || s[0].Signal != process.Signal_SIGNAL_SIGTERM {
+				t.Errorf("signals %v", s)
+			}
+			if !strings.Contains(err.Error(), "could not write the command's output") || !strings.Contains(err.Error(), syscall.ENOSPC.Error()) {
+				t.Errorf("message %q", err)
+			}
+		})
+	}
+
+	h := newExecHarness(t)
+	h.out = failingWriter{syscall.EPIPE}
+	h.rt.Stream(testutil.Run([]byte("working"), nil, 0)[:2], nil)
+	h.started = h.rt.Hold()
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	_, err := r.wait(t, h)
+	if !errors.Is(err, syscall.EPIPE) || errors.As(err, new(*microvm.OutputError)) || len(h.rt.Signals()) != 0 {
+		t.Fatalf("broken pipe: %T %v, signals %v", err, err, h.rt.Signals())
 	}
 }
 
