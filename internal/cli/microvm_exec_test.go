@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"go.yaml.in/yaml/v3"
 
 	emma "github.com/emma-community/emma-go-sdk-v3"
 	"github.com/emma-community/emma-go-sdk-v3/gen/broker"
@@ -168,6 +169,70 @@ func TestMicroVMExec_RefreshWarningInTheDocument(t *testing.T) {
 	w, _ := decode(t, r.out)["warnings"].([]any)
 	if len(w) != 1 || !strings.Contains(w[0].(string), "refused to extend the microVM lifetime") || !strings.Contains(w[0].(string), "429") {
 		t.Errorf("warnings %v", w)
+	}
+}
+
+// Under -o json and -o yaml the warnings go into the error document too:
+// the one document on stderr carries them in details.warnings.
+func TestMicroVMExec_WarningsInTheErrorDocument(t *testing.T) {
+	refused := func(answers ...int) http.HandlerFunc {
+		ch := make(chan int, len(answers))
+		for _, a := range answers {
+			ch <- a
+		}
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(<-ch) }
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		// run drives the command from its start to its end.
+		run  func(t *testing.T, rt *testutil.MicroVMRuntime, fc *testutil.FakeClock)
+		want string
+	}{
+		{"unkilled", []string{"--timeout", "61s"}, func(t *testing.T, rt *testutil.MicroVMRuntime, fc *testutil.FakeClock) {
+			rt.OnRefresh(refused(http.StatusTooManyRequests, http.StatusTooManyRequests))
+			rt.Ignore(process.Signal_SIGNAL_SIGTERM, process.Signal_SIGNAL_SIGKILL)
+			fc.AwaitTimer(t, fixtureCadence)
+			fc.Advance(fixtureCadence)
+			fc.AwaitCreated(t, fixtureRetry, 2) // the refusal was taken
+			fc.Advance(time.Second)             // --timeout
+			for _, d := range []time.Duration{microvm.KillGrace, microvm.KillConfirm} {
+				fc.AwaitTimer(t, d)
+				fc.Advance(d)
+			}
+		}, "--timeout ran out"},
+		{"stream broke, lease granted again", nil, func(t *testing.T, rt *testutil.MicroVMRuntime, fc *testutil.FakeClock) {
+			rt.OnRefresh(refused(http.StatusTooManyRequests, http.StatusNoContent))
+			fc.AwaitTimer(t, fixtureCadence)
+			fc.Advance(fixtureCadence)
+			fc.AwaitCreated(t, fixtureRetry, 2)
+			fc.Advance(fixtureRetry)
+			fc.AwaitCreated(t, fixtureCadence, 2) // the grant was taken
+			rt.Break(connect.NewError(connect.CodeUnavailable, errors.New("connection reset")))
+		}, hintMaybePaused},
+	} {
+		for _, format := range []string{"json", "yaml"} {
+			t.Run(tc.name+" "+format, func(t *testing.T) {
+				h, _, rt, fc := clockedHarness(t)
+				args := append([]string{"microvm", "exec", microVMInstance, "-o", format}, tc.args...)
+				ch := runAsync(h, append(args, "--", "make")...)
+				awaitStart(t, rt)
+				tc.run(t, rt, fc)
+				r := awaitRun(t, ch)
+				var doc map[string]any
+				if err := yaml.Unmarshal([]byte(r.err), &doc); err != nil { // JSON is YAML
+					t.Fatalf("stderr %q: %v", r.err, err)
+				}
+				d, _ := doc["details"].(map[string]any)
+				w, _ := d["warnings"].([]any)
+				if r.code != exitcode.Unknown || doc["code"] != "OUTCOME_UNKNOWN" || !strings.Contains(doc["error"].(string), tc.want) {
+					t.Errorf("code %d, document %v", r.code, doc)
+				}
+				if len(w) != 1 || !strings.Contains(w[0].(string), "refused to extend the microVM lifetime") || !strings.Contains(w[0].(string), "429") {
+					t.Errorf("warnings %v in %v", w, doc)
+				}
+			})
+		}
 	}
 }
 
