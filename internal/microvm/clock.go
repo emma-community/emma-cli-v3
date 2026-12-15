@@ -5,6 +5,7 @@ import "time"
 // Clock makes the timers of a running command: the lease refreshes, the
 // watchdog, --timeout and the kill steps. Tests pass a fake one.
 type Clock interface {
+	Now() time.Time
 	NewTimer(d time.Duration) Timer
 }
 
@@ -19,6 +20,7 @@ type Timer interface {
 // realClock is the wall clock.
 type realClock struct{}
 
+func (realClock) Now() time.Time                 { return time.Now() }
 func (realClock) NewTimer(d time.Duration) Timer { return realTimer{time.NewTimer(d)} }
 
 type realTimer struct{ t *time.Timer }

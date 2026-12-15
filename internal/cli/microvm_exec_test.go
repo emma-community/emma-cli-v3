@@ -287,14 +287,14 @@ func TestMicroVMExec_Interrupted(t *testing.T) {
 	rt.Ignore(process.Signal_SIGNAL_SIGTERM, process.Signal_SIGNAL_SIGKILL)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	h.ctx = ctx
-	ch := runAsync(h, "microvm", "exec", microVMInstance, "--", "make")
+	ch := runAsync(h, "microvm", "exec", microVMInstance, "-o", "json", "--", "make")
 	fc.AwaitTimer(t, fixtureCadence)
 	cancel(&signalCause{sig: os.Interrupt})
 	for _, d := range []time.Duration{microvm.KillGrace, microvm.KillConfirm} {
 		fc.AwaitTimer(t, d)
 		fc.Advance(d)
 	}
-	if r := awaitRun(t, ch); r.code != exitcode.Unknown || !strings.Contains(r.err, "may still be running") {
+	if r := awaitRun(t, ch); r.code != exitcode.Unknown || !strings.Contains(r.err, "may still be running") || decode(t, r.err)["code"] != "OUTCOME_UNKNOWN" {
 		t.Errorf("unconfirmed: code %d, stderr %s", r.code, r.err)
 	}
 

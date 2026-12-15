@@ -48,7 +48,7 @@ const notRunningLimit = 2
 // leaseKeeper extends the microVM's lifetime every half lease while a
 // command runs. A refused extension is a warning, never a kill: the command
 // keeps running until the runtime pauses the microVM. One refresh is in
-// flight at a time: the next is scheduled when it has answered, and one
+// flight at a time: the next is due a half lease after it was sent, and one
 // that has not answered within a half lease is given up.
 type leaseKeeper struct {
 	c       *Client
@@ -56,6 +56,8 @@ type leaseKeeper struct {
 	lease   time.Duration
 	cadence time.Duration
 
+	// sent is when the refresh in flight, or the last one, was sent.
+	sent     time.Time
 	tick     Timer
 	inflight context.CancelFunc
 	results  chan error
@@ -86,6 +88,7 @@ func (k *leaseKeeper) due() <-chan time.Time { return timerC(k.tick) }
 // refresh sends a refresh; its answer comes on results.
 func (k *leaseKeeper) refresh() {
 	k.tick = nil
+	k.sent = k.c.clock().Now()
 	ctx, cancel := context.WithTimeout(context.Background(), k.cadence)
 	k.inflight = cancel
 	k.wg.Add(1)
@@ -106,12 +109,14 @@ func (k *leaseKeeper) answered(err error) error {
 	k.inflight()
 	k.inflight = nil
 	k.wg.Wait()
-	if errors.As(err, new(*noAnswerError)) && !k.paused {
-		// The lifetime runs out a half lease after the last refresh it
-		// granted: send the next one now.
+	// The lifetime a refresh grants runs from when it was sent.
+	next := k.cadence - k.c.clock().Now().Sub(k.sent)
+	switch {
+	case k.paused:
+	case next <= 0 || errors.As(err, new(*noAnswerError)):
 		k.refresh()
-	} else {
-		k.arm()
+	default:
+		k.tick = k.c.clock().NewTimer(next)
 	}
 	if err == nil {
 		k.failure, k.notRunning = nil, 0

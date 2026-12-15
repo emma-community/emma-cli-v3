@@ -307,6 +307,27 @@ func TestExec_HungRefreshDoesNotHoldTheEnd(t *testing.T) {
 	}
 }
 
+// The next refresh is due a half lease after the previous one was sent, not
+// after it answered: a slow answer does not let the lifetime run out.
+func TestExec_CadenceFromTheSend(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	answer := make(chan struct{})
+	h.rt.OnRefresh(func(w http.ResponseWriter, _ *http.Request) {
+		<-answer
+		w.WriteHeader(http.StatusNoContent)
+	})
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	h.tick(t, 1)
+	h.fc.Advance(10 * time.Second) // the answer takes 10 s
+	close(answer)
+	h.fc.AwaitTimer(t, cadence-10*time.Second)
+	h.rt.Push(end(0, true, "exit status 0"))
+	if _, err := r.wait(t, h); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A refresh that answers while the command is being killed schedules no
 // next one: the kill's own waits bound the run.
 func TestExec_NoRefreshDuringAKill(t *testing.T) {
