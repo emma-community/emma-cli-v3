@@ -283,19 +283,16 @@ func (r *run) loop(ctx context.Context) (*Result, error) {
 	}
 }
 
-// offered takes the items the stream already offers. A kill timer that
-// fired while a signal call blocked the loop counts only after them: an end
-// that is already there wins over it.
+// offered takes the item the stream already offers, if any. A kill timer
+// that fired while a signal call blocked the loop counts only after it: an
+// end that is already there wins over it. Only that one item: a command that
+// keeps writing must not hold the kill off.
 func (r *run) offered(ctx context.Context) (res *Result, done bool, err error) {
-	for {
-		select {
-		case it := <-r.items:
-			if res, done, err := r.take(ctx, it); done {
-				return res, true, err
-			}
-		default:
-			return nil, false, nil
-		}
+	select {
+	case it := <-r.items:
+		return r.take(ctx, it)
+	default:
+		return nil, false, nil
 	}
 }
 
