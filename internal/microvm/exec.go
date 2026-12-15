@@ -341,14 +341,18 @@ func (r *run) take(ctx context.Context, it item) (res *Result, done bool, err er
 	return nil, false, nil
 }
 
-// writeFailed ends the command whose output could not be written, unless
-// the CLI is ending it already. A broken pipe is the reader gone: its error
-// ends the run at once, as before.
+// writeFailed ends the command whose output could not be written. A kill
+// already under way keeps its outcome, and the write error is warned about.
+// A broken pipe is the reader gone: its error ends the run at once, as before.
 func (r *run) writeFailed(err error) (*Result, bool, error) {
 	if errors.Is(err, syscall.EPIPE) {
 		return nil, true, err
 	}
 	r.writeErr = err
+	if r.kill != nil {
+		r.c.warn(fmt.Sprintf("could not write the command's output (%v); the output is cut short", err))
+		return nil, false, nil
+	}
 	if err := r.end(KilledByOutput); err != nil {
 		return nil, true, err
 	}
