@@ -62,7 +62,7 @@ func TestFailure(t *testing.T) {
 				t.Errorf("%s: StreamError %v", tc.name, got)
 			}
 		default:
-			if tc.want != refused || got != tc.err {
+			if tc.want != refused || !errors.Is(got, tc.err) {
 				t.Errorf("%s: raw error %v", tc.name, got)
 			}
 		}

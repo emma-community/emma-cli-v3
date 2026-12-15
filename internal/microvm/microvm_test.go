@@ -172,7 +172,9 @@ func TestExec_ServerSentNotStarted(t *testing.T) {
 
 // What the client makes up for a failure of the transport is never the
 // agent's word: a connection cut before any answer and a proxy's plain 502 or
-// 503 are both Unavailable to the client, and both leave the outcome unknown.
+// 503 are both made up by the client (Unavailable for the proxy, Unavailable
+// or Canceled for a reset, depending on the platform), and both leave the
+// outcome unknown.
 func TestExec_NotTheAgentsWordIsUnknown(t *testing.T) {
 	cut := func(w http.ResponseWriter, _ *http.Request) {
 		conn, _, err := w.(http.Hijacker).Hijack()
@@ -183,10 +185,11 @@ func TestExec_NotTheAgentsWordIsUnknown(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		h    http.HandlerFunc
+		code connect.Code // 0: any code, the client chooses it
 	}{
-		{"connection cut", cut},
-		{"proxy 502", testutil.Reply(http.StatusBadGateway, "the agent is frozen; Unavailable")},
-		{"proxy 503", testutil.Reply(http.StatusServiceUnavailable, "the agent is frozen; Unavailable")},
+		{"connection cut", cut, 0},
+		{"proxy 502", testutil.Reply(http.StatusBadGateway, "the agent is frozen; Unavailable"), connect.CodeUnavailable},
+		{"proxy 503", testutil.Reply(http.StatusServiceUnavailable, "the agent is frozen; Unavailable"), connect.CodeUnavailable},
 	} {
 		c, rt := newClient(t)
 		rt.OnAgent(tc.h)
@@ -195,8 +198,8 @@ func TestExec_NotTheAgentsWordIsUnknown(t *testing.T) {
 		if !errors.As(err, &se) || errors.As(err, new(*microvm.NotStartedError)) {
 			t.Fatalf("%s: %T %v", tc.name, err, err)
 		}
-		if connect.IsWireError(err) || connect.CodeOf(err) != connect.CodeUnavailable {
-			t.Errorf("%s: want a client-made Unavailable, got wire=%v code=%v: %v", tc.name, connect.IsWireError(err), connect.CodeOf(err), err)
+		if connect.IsWireError(err) || (tc.code != 0 && connect.CodeOf(err) != tc.code) {
+			t.Errorf("%s: want a client-made error (code %v), got wire=%v code=%v: %v", tc.name, tc.code, connect.IsWireError(err), connect.CodeOf(err), err)
 		}
 	}
 }
