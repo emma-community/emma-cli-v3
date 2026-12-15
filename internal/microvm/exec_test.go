@@ -576,7 +576,17 @@ func TestExec_SIGTERMIgnoredThenSIGKILL(t *testing.T) {
 
 // An end that comes while the SIGKILL call still runs wins over the confirm
 // timer that fired meanwhile: the command was killed, not left running.
+// raceRuns repeats a test whose outcome a broken run loop would leave to
+// select's random choice, so that a regression fails all but every 2^20th run.
+const raceRuns = 20
+
 func TestExec_EndDuringASlowSIGKILLWins(t *testing.T) {
+	for range raceRuns {
+		endDuringASlowSIGKILL(t)
+	}
+}
+
+func endDuringASlowSIGKILL(t *testing.T) {
 	h := newExecHarness(t)
 	h.hold()
 	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM, process.Signal_SIGNAL_SIGKILL)
@@ -606,6 +616,12 @@ func TestExec_EndDuringASlowSIGKILLWins(t *testing.T) {
 // An end that comes while the SIGTERM call still runs wins over the grace
 // timer that fired meanwhile: no SIGKILL follows.
 func TestExec_EndDuringASlowSIGTERMWins(t *testing.T) {
+	for range raceRuns {
+		endDuringASlowSIGTERM(t)
+	}
+}
+
+func endDuringASlowSIGTERM(t *testing.T) {
 	h := newExecHarness(t)
 	h.hold()
 	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM)
