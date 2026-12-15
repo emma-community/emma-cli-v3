@@ -103,7 +103,7 @@ func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []strin
 	base := fmt.Sprintf("https://%d-%s.%s", envdPort, sb.MicroVMID, domain)
 	r := &run{
 		c: c, client: processconnect.NewProcessClient(c.http(), base), tag: newTag(), stdout: stdout, stderr: stderr,
-		lease: newLeaseKeeper(c, sb.MicroVMID, opts.Lease), items: make(chan item), quit: make(chan struct{}),
+		lease: newLeaseKeeper(c, sb.MicroVMID, opts.Lease, sb.connectedAt(c.clock())), items: make(chan item), quit: make(chan struct{}),
 	}
 	if sb.EnvdAccessToken != nil {
 		r.token = *sb.EnvdAccessToken
@@ -223,7 +223,7 @@ func (r *run) loop(ctx context.Context) (*Result, error) {
 			r.deadline = nil
 			err = r.end(KilledByTimeout)
 		case <-r.lease.due():
-			r.lease.refresh()
+			r.lease.fire()
 		case answer := <-r.lease.results:
 			if err = r.lease.answered(answer); r.kill != nil {
 				err = nil // the kill's own waits bound it

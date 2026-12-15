@@ -45,24 +45,41 @@ func silenceAfter(cadence time.Duration) time.Duration {
 // running (404, 409) end the wait for the command.
 const notRunningLimit = 2
 
+// refreshRetry is how soon a failed refresh is tried again, and how long one
+// may go unanswered: an eighth of the lease, at most 15 s. A lease is at
+// least 15 s, so this is at least 1.875 s.
+func refreshRetry(lease time.Duration) time.Duration {
+	return min(lease/8, 15*time.Second)
+}
+
 // leaseKeeper extends the microVM's lifetime every half lease while a
 // command runs. A refused extension is a warning, never a kill: the command
 // keeps running until the runtime pauses the microVM. One refresh is in
-// flight at a time: the next is due a half lease after it was sent, and one
-// that has not answered within a half lease is given up.
+// flight at a time: the next is due a half lease after it was sent. One that
+// failed, or did not answer within the retry interval, is tried again a retry
+// interval after it was sent while the lifetime the last granted extension
+// gave lasts, so that one failure does not let it run out.
 type leaseKeeper struct {
 	c       *Client
 	id      string
 	lease   time.Duration
 	cadence time.Duration
+	retry   time.Duration
 
-	// sent is when the refresh in flight, or the last one, was sent.
-	sent     time.Time
-	tick     Timer
-	inflight context.CancelFunc
-	results  chan error
-	wg       sync.WaitGroup
-	paused   bool
+	// sent is when the refresh in flight, or the last one, was sent; before
+	// the first, when the connect was.
+	sent time.Time
+	// expires is when the lifetime the last granted extension (the connect,
+	// then a refresh) gave runs out.
+	expires time.Time
+	// tick fires when the next refresh is due or, while one is in flight,
+	// when it is given up.
+	tick      Timer
+	inflight  context.CancelFunc
+	abandoned bool
+	results   chan error
+	wg        sync.WaitGroup
+	paused    bool
 
 	// failure is the last refused extension; nil after one is granted.
 	failure    error
@@ -70,35 +87,58 @@ type leaseKeeper struct {
 	warned     map[string]bool
 }
 
-func newLeaseKeeper(c *Client, id string, lease time.Duration) *leaseKeeper {
+// newLeaseKeeper keeps the lease of microVM id, which the connect sent at
+// connected extended to lease.
+func newLeaseKeeper(c *Client, id string, lease time.Duration, connected time.Time) *leaseKeeper {
 	d := leaseDuration(lease)
-	return &leaseKeeper{c: c, id: id, lease: d, cadence: d / 2, results: make(chan error, 1), warned: map[string]bool{}}
+	return &leaseKeeper{c: c, id: id, lease: d, cadence: d / 2, retry: refreshRetry(d), sent: connected, expires: connected.Add(d),
+		results: make(chan error, 1), warned: map[string]bool{}}
 }
 
-// arm schedules the next refresh, unless the refreshes are paused.
-func (k *leaseKeeper) arm() {
-	if !k.paused {
-		k.tick = k.c.clock().NewTimer(k.cadence)
+// arm schedules the first refresh: a half lease after the connect, at once
+// when that has passed.
+func (k *leaseKeeper) arm() { k.schedule(k.cadence) }
+
+// schedule sends the next refresh interval after the last one was sent, at
+// once when that has passed; nothing while the refreshes are paused.
+func (k *leaseKeeper) schedule(interval time.Duration) {
+	if k.paused {
+		return
 	}
+	next := interval - k.c.clock().Now().Sub(k.sent)
+	if next <= 0 {
+		k.refresh()
+		return
+	}
+	k.tick = k.c.clock().NewTimer(next)
 }
 
-// due fires when the next refresh is due; nil when none is scheduled.
+// due fires when the next refresh is due, or the one in flight is given up;
+// nil when neither is scheduled.
 func (k *leaseKeeper) due() <-chan time.Time { return timerC(k.tick) }
+
+// fire sends the refresh that is due, or gives up the one in flight: its
+// answer is then a [noAnswerError].
+func (k *leaseKeeper) fire() {
+	k.tick = nil
+	if k.inflight == nil {
+		k.refresh()
+		return
+	}
+	k.abandoned = true
+	k.inflight()
+}
 
 // refresh sends a refresh; its answer comes on results.
 func (k *leaseKeeper) refresh() {
-	k.tick = nil
 	k.sent = k.c.clock().Now()
-	ctx, cancel := context.WithTimeout(context.Background(), k.cadence)
+	k.tick = k.c.clock().NewTimer(k.retry)
+	ctx, cancel := context.WithCancel(context.Background())
 	k.inflight = cancel
 	k.wg.Add(1)
 	go func() {
 		defer k.wg.Done()
-		err := k.c.refresh(ctx, k.id, k.lease)
-		if errors.Is(err, context.DeadlineExceeded) {
-			err = &noAnswerError{k.cadence}
-		}
-		k.results <- err
+		k.results <- k.c.refresh(ctx, k.id, k.lease)
 	}()
 }
 
@@ -109,15 +149,21 @@ func (k *leaseKeeper) answered(err error) error {
 	k.inflight()
 	k.inflight = nil
 	k.wg.Wait()
-	// The lifetime a refresh grants runs from when it was sent.
-	next := k.cadence - k.c.clock().Now().Sub(k.sent)
-	switch {
-	case k.paused:
-	case next <= 0 || errors.As(err, new(*noAnswerError)):
-		k.refresh()
-	default:
-		k.tick = k.c.clock().NewTimer(next)
+	stop(k.tick)
+	k.tick = nil
+	if k.abandoned && err != nil {
+		err = &noAnswerError{k.retry}
 	}
+	k.abandoned = false
+	// The lifetime a refresh grants runs from when it was sent. A failed one
+	// is tried again soon while the last granted lifetime lasts.
+	interval := k.cadence
+	if err == nil {
+		k.expires = k.sent.Add(k.lease)
+	} else if k.c.clock().Now().Before(k.expires) {
+		interval = k.retry
+	}
+	k.schedule(interval)
 	if err == nil {
 		k.failure, k.notRunning = nil, 0
 		return nil
@@ -152,7 +198,8 @@ func (k *leaseKeeper) notRunningVM() bool {
 	return errors.As(k.failure, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusConflict)
 }
 
-// pause schedules no more refreshes; one in flight still answers.
+// pause schedules no more refreshes; one in flight still answers, and is
+// no longer given up.
 func (k *leaseKeeper) pause() {
 	k.paused = true
 	stop(k.tick)
@@ -169,7 +216,7 @@ func (k *leaseKeeper) stop() {
 	k.wg.Wait()
 }
 
-// noAnswerError is a refresh that did not answer within a half lease.
+// noAnswerError is a refresh that did not answer within the retry interval.
 type noAnswerError struct{ after time.Duration }
 
 func (e *noAnswerError) Error() string { return "no answer within " + e.after.String() }

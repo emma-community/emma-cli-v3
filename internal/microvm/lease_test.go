@@ -36,11 +36,11 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 func keeper(rt roundTrip) (*leaseKeeper, *[]string) {
 	var warns []string
 	c := &Client{Domain: "microvm.example.com", HTTP: &http.Client{Transport: rt}, Warn: func(m string) { warns = append(warns, m) }}
-	return newLeaseKeeper(c, "vm", time.Minute), &warns
+	return newLeaseKeeper(c, "vm", time.Minute, time.Now()), &warns
 }
 
-// A refresh with no answer within a half lease is given up, warned about
-// once, and sent again at once: the lifetime it extends runs out then.
+// A refresh with no answer within the retry interval is given up, warned
+// about once, and sent again at once while the lifetime lasts.
 func TestLease_RefreshWithoutAnswer(t *testing.T) {
 	var calls atomic.Int32
 	k, warns := keeper(func(r *http.Request) (*http.Response, error) {
@@ -48,9 +48,11 @@ func TestLease_RefreshWithoutAnswer(t *testing.T) {
 		<-r.Context().Done()
 		return nil, r.Context().Err()
 	})
-	k.cadence = 10 * time.Millisecond
+	k.retry = 10 * time.Millisecond
 	k.refresh()
 	for range 2 {
+		<-k.due()
+		k.fire()
 		if err := k.answered(<-k.results); err != nil {
 			t.Fatal(err)
 		}
@@ -64,8 +66,8 @@ func TestLease_RefreshWithoutAnswer(t *testing.T) {
 	}
 }
 
-// A refresh that fails on the network is warned about and tried again a half
-// lease later.
+// A refresh that fails on the network is warned about and tried again a
+// retry interval later.
 func TestLease_RefreshNetworkFailure(t *testing.T) {
 	k, warns := keeper(func(*http.Request) (*http.Response, error) { return nil, errors.New("connection refused") })
 	k.refresh()

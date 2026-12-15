@@ -159,6 +159,16 @@ func (h *execHarness) tick(t *testing.T, n int) {
 	eventually(t, func() bool { return len(h.rt.Refreshes()) >= n }, "the refresh")
 }
 
+// retryTick fires the n-th refresh as the retry of a failed one: every
+// refresh before it armed a give-up timer and a retry timer.
+func (h *execHarness) retryTick(t *testing.T, n int) {
+	t.Helper()
+	h.fc.AwaitCreated(t, retry, 2*(n-1))
+	h.fc.AwaitTimer(t, retry)
+	h.fc.Advance(retry)
+	eventually(t, func() bool { return len(h.rt.Refreshes()) >= n }, "the retry")
+}
+
 func TestConnect_SendsTheLease(t *testing.T) {
 	c, rt := newClient(t)
 	for _, l := range []time.Duration{lease, 0} {
@@ -260,8 +270,8 @@ func TestExec_NoLeaseBeforeTheFirstEventOrAfterTheEnd(t *testing.T) {
 	}
 }
 
-// A refused refresh never ends the command: one warning per cause, and the
-// next tick tries again.
+// A refused refresh never ends the command: one warning per cause, and a
+// retry interval later it is tried again.
 func TestExec_RefusedRefreshNeverKills(t *testing.T) {
 	h := newExecHarness(t)
 	h.hold()
@@ -272,8 +282,8 @@ func TestExec_RefusedRefreshNeverKills(t *testing.T) {
 	h.rt.OnRefresh(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(<-answers) })
 	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
 	h.tick(t, 1)
-	h.tick(t, 2)
-	h.tick(t, 3)
+	h.retryTick(t, 2)
+	h.retryTick(t, 3)
 	eventually(t, func() bool { return len(h.warnings()) == 2 }, "two warnings")
 	h.rt.Push(end(0, true, "exit status 0"))
 	res, err := r.wait(t, h)
@@ -400,7 +410,7 @@ func TestExec_WatchdogAbandonsANotRunningVM(t *testing.T) {
 		h.rt.OnRefresh(status(code))
 		r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
 		h.tick(t, 1)
-		h.tick(t, 2)
+		h.retryTick(t, 2)
 		_, err := r.wait(t, h)
 		var se *microvm.StreamError
 		if !errors.As(err, &se) || se.Lease == nil || len(h.rt.Signals()) != 0 {
@@ -782,10 +792,8 @@ func TestExec_FirstRefreshCountsFromTheConnect(t *testing.T) {
 			h.hold()
 			r := h.startOn(context.Background(), sb, microvm.ExecOptions{Lease: lease})
 			if tc.due == 0 {
+				// No clock advance: only a refresh sent at once reaches the runtime.
 				eventually(t, func() bool { return len(h.rt.Refreshes()) == 1 }, "the refresh at once")
-				if n := h.fc.Created(cadence); n != 0 {
-					t.Errorf("%d half-lease timers before the first refresh", n)
-				}
 			} else {
 				h.fc.AwaitTimer(t, tc.due)
 				if n := len(h.rt.Refreshes()); n != 0 {

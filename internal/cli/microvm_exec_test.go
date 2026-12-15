@@ -25,6 +25,10 @@ import (
 // The lease of the microVM fixture (timeoutSeconds 120) and its refresh cadence.
 const fixtureCadence = 60 * time.Second
 
+// fixtureRetry is the retry interval of a failed refresh for that lease: a
+// refresh arms a give-up timer of it, and a failure a retry timer of it.
+const fixtureRetry = 15 * time.Second
+
 // clockedHarness is microVMHarness with a fake clock for the lease and kill
 // timers, and a command that sends "working" and runs until signalled.
 func clockedHarness(t *testing.T) (*harness, *testutil.Gateway, *testutil.MicroVMRuntime, *testutil.FakeClock) {
@@ -136,7 +140,7 @@ func TestMicroVMExec_RefreshWarning(t *testing.T) {
 	ch := runAsync(h, "microvm", "exec", microVMInstance, "--", "make")
 	fc.AwaitTimer(t, fixtureCadence)
 	fc.Advance(fixtureCadence)
-	fc.AwaitCreated(t, fixtureCadence, 2) // the answer was taken
+	fc.AwaitCreated(t, fixtureRetry, 2) // the answer was taken
 	rt.Push(endEvent(0, true, "exit status 0"))
 	r := awaitRun(t, ch)
 	if r.code != 0 || !strings.Contains(r.err, "Warning: the runtime refused to extend the microVM lifetime") || !strings.Contains(r.err, "429") {
@@ -155,7 +159,7 @@ func TestMicroVMExec_RefreshWarningInTheDocument(t *testing.T) {
 	ch := runAsync(h, "microvm", "exec", microVMInstance, "-o", "json", "--", "make")
 	fc.AwaitTimer(t, fixtureCadence)
 	fc.Advance(fixtureCadence)
-	fc.AwaitCreated(t, fixtureCadence, 2) // the answer was taken
+	fc.AwaitCreated(t, fixtureRetry, 2) // the answer was taken
 	rt.Push(endEvent(0, true, "exit status 0"))
 	r := awaitRun(t, ch)
 	if r.code != 0 || r.err != "" {

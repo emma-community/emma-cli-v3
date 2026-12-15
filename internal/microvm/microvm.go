@@ -56,6 +56,19 @@ type MicroVM struct {
 	// Domain, when the runtime returns it, is where the microVM's traffic is
 	// served; it wins over the client's domain.
 	Domain *string `json:"domain,omitempty"`
+
+	// connected is when the connect that returned it was sent: the lease it
+	// asked for runs from then.
+	connected time.Time
+}
+
+// connectedAt is when the connect that returned m was sent; now for one that
+// no connect of this client returned.
+func (m *MicroVM) connectedAt(c Clock) time.Time {
+	if m.connected.IsZero() {
+		return c.Now()
+	}
+	return m.connected
 }
 
 // APIError is an answer of the runtime's API that is not a success.
@@ -162,6 +175,7 @@ func (c *Client) connect(ctx context.Context, u string, body []byte) (*MicroVM, 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	sent := c.clock().Now()
 	resp, err := c.http().Do(req)
 	if err != nil {
 		return nil, err
@@ -183,6 +197,7 @@ func (c *Client) connect(ctx context.Context, u string, body []byte) (*MicroVM, 
 	if err := json.Unmarshal(b, &sb); err != nil || sb.MicroVMID == "" {
 		return nil, &APIError{StatusCode: resp.StatusCode, Message: "unreadable connect answer"}
 	}
+	sb.connected = sent
 	return &sb, nil
 }
 
