@@ -71,10 +71,12 @@ func (e *APIError) Error() string {
 // in part or to the end.
 type StreamError struct{ Err error }
 
-// NotStartedError is a failure before the agent sent any event that the
+// NotStartedError is a failure before the agent sent any message that the
 // agent itself reported (a connect end-stream error frame) with a code that
-// says it started nothing: the microVM was frozen or the start timed out
-// before the fork.
+// says it started nothing: the microVM was frozen, or the start timed out,
+// before the fork. A failure the client made up for a broken connection or a
+// proxy's HTTP status is never one: whether the agent got the request is
+// then unknown.
 type NotStartedError struct{ Err error }
 
 // Error returns the cause's message.
@@ -185,20 +187,16 @@ func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []strin
 	}
 	stream, err := client.Start(ctx, req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, &StreamError{Err: err}
-		}
-		return nil, err
+		return nil, failure(ctx, err, false)
 	}
 	defer func() { _ = stream.Close() }()
+	// Any message of the agent, a keepalive included, shows it took the request.
 	started := false
 	for stream.Receive() {
+		started = true
 		ev := stream.Msg().GetEvent()
 		switch {
-		case ev.GetStart() != nil:
-			started = true
 		case ev.GetData() != nil:
-			started = true
 			if err := write(ev.GetData(), stdout, stderr); err != nil {
 				return nil, err
 			}
@@ -215,13 +213,31 @@ func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []strin
 }
 
 // failure classifies a failed start or stream. The start request was sent:
-// unless the agent refused it or was never reached, the command may have
-// started before the first event.
+// unless the agent refused it, was never reached, or itself reported that it
+// started nothing, the command may have started before the first event.
 func failure(ctx context.Context, err error, started bool) error {
-	if started || ctx.Err() != nil || !notStarted(err) {
+	switch {
+	case started || ctx.Err() != nil:
 		return &StreamError{Err: err}
+	case reportsNothingStarted(err):
+		return &NotStartedError{Err: err}
+	case notStarted(err):
+		return err
 	}
-	return err
+	return &StreamError{Err: err}
+}
+
+// reportsNothingStarted reports whether err is the agent's own error frame
+// with a code that is only sent before the process is forked (envd: a frozen
+// cgroup, a deadline before the fork). connect.IsWireError tells the agent's
+// frame from an error the client made for a cut connection or a proxy's HTTP
+// status, which carry the same codes.
+func reportsNothingStarted(err error) bool {
+	if !connect.IsWireError(err) {
+		return false
+	}
+	c := connect.CodeOf(err)
+	return c == connect.CodeUnavailable || c == connect.CodeDeadlineExceeded
 }
 
 // notStarted reports whether err shows the agent did not take the start

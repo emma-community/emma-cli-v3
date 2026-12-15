@@ -201,6 +201,22 @@ func TestExec_NotTheAgentsWordIsUnknown(t *testing.T) {
 	}
 }
 
+// The failure of the start request itself (here a context cancelled before it
+// was sent; connect-go reports transport failures at the first Receive) goes
+// through the same classification: never "nothing was started".
+func TestExec_CancelledBeforeTheStartIsUnknown(t *testing.T) {
+	c, rt := newClient(t)
+	rt.Stream(nil, connect.NewWireError(connect.CodeUnavailable, errors.New("agent says")))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	token := testutil.MicroVMAccessToken
+	_, err := c.Exec(ctx, &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "make", nil, &bytes.Buffer{}, &bytes.Buffer{})
+	var se *microvm.StreamError
+	if !errors.As(err, &se) || errors.As(err, new(*microvm.NotStartedError)) || !errors.Is(err, context.Canceled) {
+		t.Errorf("%T %v", err, err)
+	}
+}
+
 func TestConnect_Refusals(t *testing.T) {
 	c, rt := newClient(t)
 	_, err := c.Connect(context.Background(), "gone")

@@ -19,13 +19,15 @@ import (
 const (
 	msgAPIKeyRefused   = "the microVM API refused the API key"                         //nolint:gosec // an error message, not a credential
 	msgTokenRefused    = "the microVM agent refused the access token the API returned" //nolint:gosec // an error message, not a credential
+	msgNotStarted      = "the runtime reports that nothing was started in the microVM; verify before re-running a command that is not idempotent"
 	msgConnectNoAnswer = "the runtime did not answer the connect (it may have resumed the microVM); no command was started, so running it again is safe"
 )
 
 // microVMError maps a failure of the microVM runtime to the CLI's exit codes:
 // a refused key or token is AUTH, another refusal API_REFUSAL, no usable
-// answer before the command started NO_USABLE_ANSWER (safe to retry), and a
-// failure after it started OUTCOME_UNKNOWN.
+// answer before the command started NO_USABLE_ANSWER (safe to retry), the
+// agent's own "nothing was started" NO_USABLE_ANSWER without saying a retry is
+// safe, and any other failure after the request was sent OUTCOME_UNKNOWN.
 func microVMError(ctx context.Context, err error) error {
 	var started *microvm.StreamError
 	if errors.As(err, &started) {
@@ -34,6 +36,13 @@ func microVMError(ctx context.Context, err error) error {
 				Msg: fmt.Sprintf("interrupted by %s while the command ran in the microVM: it may still be running", signalOf(ctx))}
 		}
 		return &exitcode.OutcomeUnknownError{Msg: started.Error(), Err: err}
+	}
+	var notStarted *microvm.NotStartedError
+	if errors.As(err, &notStarted) {
+		// Exit 5, and not a NoAnswerError: the runtime says nothing started, but
+		// this CLI cannot show it, so it never says that a retry is safe.
+		return &exitcode.Annotated{Code: exitcode.CodeNoUsableAnswer,
+			Err: &exitcode.OutcomeUnknownError{Err: err, Msg: fmt.Sprintf("%s (agent: %s)", msgNotStarted, notStarted.Err)}}
 	}
 	if cancelled(ctx, err) {
 		return err
@@ -65,8 +74,7 @@ func microVMError(ctx context.Context, err error) error {
 			return &exitcode.AuthError{Err: fmt.Errorf("%s: %w", msgTokenRefused, err)}
 		}
 		switch cerr.Code() {
-		case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeResourceExhausted,
-			connect.CodeInternal, connect.CodeUnknown, connect.CodeAborted:
+		case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeResourceExhausted:
 			return &exitcode.NoAnswerError{Err: fmt.Errorf("microVM agent: %w", err)}
 		}
 		return &exitcode.RefusedError{Code: "MICROVM_REFUSED", Msg: "microVM agent refused the command: " + err.Error(),

@@ -207,7 +207,9 @@ func TestMicroVMExec_RuntimeRefusals(t *testing.T) {
 		{"runtime down", testutil.Reply(http.StatusBadGateway, ``), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
 		{"unreadable success", testutil.Reply(http.StatusOK, `<html>`), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
 		{"busy", testutil.Reply(http.StatusTooManyRequests, `{"code":429,"message":"slow down"}`), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
-		{"agent gone before the first event", nil, connect.NewError(connect.CodeUnavailable, errors.New("reset")), exitcode.Unknown, "OUTCOME_UNKNOWN"},
+		// The agent's own word that nothing was started; the other codes before an event stay unknown.
+		{"agent says nothing started", nil, connect.NewError(connect.CodeUnavailable, errors.New("reset")), exitcode.Unknown, "NO_USABLE_ANSWER"},
+		{"agent fails before the first event", nil, connect.NewError(connect.CodeInternal, errors.New("oops")), exitcode.Unknown, "OUTCOME_UNKNOWN"},
 		{"agent refuses", nil, connect.NewError(connect.CodeInvalidArgument, errors.New("bad cwd")), exitcode.APIRefusal, "MICROVM_REFUSED"},
 		{"agent token", nil, connect.NewError(connect.CodeUnauthenticated, errors.New("bad token")), exitcode.Auth, "AUTH"},
 	} {
