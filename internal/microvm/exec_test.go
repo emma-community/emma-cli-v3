@@ -772,6 +772,32 @@ func TestExec_RefreshFailuresUntilTheDeadline(t *testing.T) {
 	}
 }
 
+// A granted refresh moves the deadline of the retries: a failure after it is
+// tried again soon, though the lifetime the connect gave has run out.
+func TestExec_GrantedRefreshMovesTheRetryDeadline(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	answers := make(chan int, 3)
+	answers <- http.StatusNoContent
+	answers <- http.StatusInternalServerError
+	answers <- http.StatusNoContent
+	h.rt.OnRefresh(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(<-answers) })
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	h.tick(t, 1)
+	h.tick(t, 2) // sent a lease after the connect: its lifetime is over
+	h.fc.AwaitCreated(t, retry, 3)
+	h.fc.Advance(retry)
+	eventually(t, func() bool { return len(h.rt.Refreshes()) == 3 }, "the retry")
+	refs := h.rt.Refreshes()
+	if got := refs[2].At.Sub(refs[1].At); got != retry {
+		t.Errorf("retry %s after the failure, want %s", got, retry)
+	}
+	h.rt.Push(end(0, true, "exit status 0"))
+	if _, err := r.wait(t, h); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The connect is the first extension: the first refresh is due a half lease
 // after it, and sent at once when the agent's first event comes later.
 func TestExec_FirstRefreshCountsFromTheConnect(t *testing.T) {
