@@ -260,10 +260,16 @@ func (r *run) loop(ctx context.Context) (*Result, error) {
 			err = &StreamError{Err: fmt.Errorf("the agent sent nothing, not even a keepalive, for %s", silenceAfter(r.lease.cadence)), Lease: r.lease.failure}
 		case <-timerC(r.grace):
 			r.grace = nil
+			if res, done, err := r.offered(ctx); done {
+				return res, err
+			}
 			r.confirm = r.c.clock().NewTimer(KillConfirm)
 			r.signal(process.Signal_SIGNAL_SIGKILL, KillConfirm)
 		case <-timerC(r.confirm):
 			r.confirm = nil
+			if res, done, err := r.offered(ctx); done {
+				return res, err
+			}
 			err = r.kill.err
 			if err == nil {
 				err = fmt.Errorf("no end within %s of SIGKILL", KillConfirm)
@@ -272,6 +278,22 @@ func (r *run) loop(ctx context.Context) (*Result, error) {
 		}
 		if err != nil {
 			return nil, err
+		}
+	}
+}
+
+// offered takes the items the stream already offers. A kill timer that
+// fired while a signal call blocked the loop counts only after them: an end
+// that is already there wins over it.
+func (r *run) offered(ctx context.Context) (res *Result, done bool, err error) {
+	for {
+		select {
+		case it := <-r.items:
+			if res, done, err := r.take(ctx, it); done {
+				return res, true, err
+			}
+		default:
+			return nil, false, nil
 		}
 	}
 }
