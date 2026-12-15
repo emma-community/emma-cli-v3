@@ -188,19 +188,23 @@ func TestMicroVMExec_WarningsInTheErrorDocument(t *testing.T) {
 		// run drives the command from its start to its end.
 		run  func(t *testing.T, rt *testutil.MicroVMRuntime, fc *testutil.FakeClock)
 		want string
+		// warnings are the statuses the warnings name, in order.
+		warnings []string
 	}{
-		{"unkilled", []string{"--timeout", "61s"}, func(t *testing.T, rt *testutil.MicroVMRuntime, fc *testutil.FakeClock) {
-			rt.OnRefresh(refused(http.StatusTooManyRequests, http.StatusTooManyRequests))
+		{"unkilled", []string{"--timeout", "76s"}, func(t *testing.T, rt *testutil.MicroVMRuntime, fc *testutil.FakeClock) {
+			rt.OnRefresh(refused(http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusInternalServerError))
 			rt.Ignore(process.Signal_SIGNAL_SIGTERM, process.Signal_SIGNAL_SIGKILL)
 			fc.AwaitTimer(t, fixtureCadence)
 			fc.Advance(fixtureCadence)
 			fc.AwaitCreated(t, fixtureRetry, 2) // the refusal was taken
+			fc.Advance(fixtureRetry)
+			fc.AwaitCreated(t, fixtureRetry, 4) // the second one too
 			fc.Advance(time.Second)             // --timeout
 			for _, d := range []time.Duration{microvm.KillGrace, microvm.KillConfirm} {
 				fc.AwaitTimer(t, d)
 				fc.Advance(d)
 			}
-		}, "--timeout ran out"},
+		}, "--timeout ran out", []string{"429", "500"}},
 		{"stream broke, lease granted again", nil, func(t *testing.T, rt *testutil.MicroVMRuntime, fc *testutil.FakeClock) {
 			rt.OnRefresh(refused(http.StatusTooManyRequests, http.StatusNoContent))
 			fc.AwaitTimer(t, fixtureCadence)
@@ -209,7 +213,7 @@ func TestMicroVMExec_WarningsInTheErrorDocument(t *testing.T) {
 			fc.Advance(fixtureRetry)
 			fc.AwaitCreated(t, fixtureCadence, 2) // the grant was taken
 			rt.Break(connect.NewError(connect.CodeUnavailable, errors.New("connection reset")))
-		}, hintMaybePaused},
+		}, hintMaybePaused, []string{"429"}},
 	} {
 		for _, format := range []string{"json", "yaml"} {
 			t.Run(tc.name+" "+format, func(t *testing.T) {
@@ -228,8 +232,13 @@ func TestMicroVMExec_WarningsInTheErrorDocument(t *testing.T) {
 				if r.code != exitcode.Unknown || doc["code"] != "OUTCOME_UNKNOWN" || !strings.Contains(doc["error"].(string), tc.want) {
 					t.Errorf("code %d, document %v", r.code, doc)
 				}
-				if len(w) != 1 || !strings.Contains(w[0].(string), "refused to extend the microVM lifetime") || !strings.Contains(w[0].(string), "429") {
-					t.Errorf("warnings %v in %v", w, doc)
+				if len(w) != len(tc.warnings) {
+					t.Fatalf("warnings %v in %v", w, doc)
+				}
+				for i, status := range tc.warnings {
+					if s, _ := w[i].(string); !strings.Contains(s, "refused to extend the microVM lifetime") || !strings.Contains(s, status) {
+						t.Errorf("warning %d %q: want %s", i, s, status)
+					}
 				}
 			})
 		}
