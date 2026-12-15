@@ -13,7 +13,9 @@
 //	4  Timeout       the wait ended while the order (or resource) was still
 //	                 running, or the user interrupted a wait, or the order
 //	                 stayed accept_failed past the grace period; the order
-//	                 was placed and may still finish: do not order again
+//	                 was placed and may still finish: do not order again.
+//	                 Also a command run in a microVM that ran past its
+//	                 --timeout and was terminated (details.killed)
 //	5  Unknown       a write may or may not have been placed (OUTCOME_UNKNOWN,
 //	                 details.idempotencyKey), or the API gave no usable answer
 //	                 and nothing was written (NO_USABLE_ANSWER: 5xx, network,
@@ -25,6 +27,9 @@
 //	130, 143         interrupted by SIGINT or SIGTERM before any write was
 //	                 sent (code INTERRUPTED): nothing was ordered. After a
 //	                 write may have been sent the exit is 5, during a wait 4.
+//	                 Also a command run in a microVM that the CLI terminated
+//	                 on the signal and saw end (details.killed); one whose
+//	                 end it did not see is 5
 //
 // When one error matches several rows, the first match in this order wins:
 // 7, 5 (placement or command outcome), an interrupt by phase, 3, 4, 6, 2, 5
@@ -274,7 +279,7 @@ func Of(err error) int {
 		return interrupted.exit()
 	case errors.Is(err, context.Canceled):
 		return InterruptedSIGINT
-	case errors.Is(err, emma.ErrAcceptStalled), errors.As(err, new(*PendingError)):
+	case errors.Is(err, emma.ErrAcceptStalled), errors.As(err, new(*PendingError)), errors.As(err, new(*CommandTimeoutError)):
 		return Timeout
 	case errors.Is(err, emma.ErrOrderFailed), errors.As(err, new(*StateError)):
 		return OrderFailed
@@ -432,9 +437,12 @@ func Describe(err error) Report {
 	var state *StateError
 	var pending *PendingError
 	var command *CommandError
+	var commandTimeout *CommandTimeoutError
 	switch {
 	case errors.As(err, &command):
 		r.Details = map[string]any{"exitCode": command.ExitCode, "status": command.Status}
+	case errors.As(err, &commandTimeout):
+		r.Details = map[string]any{"killed": true, "status": commandTimeout.Status}
 	case errors.As(err, &refused):
 		r.Code, r.Details = refused.Code, refused.Details
 	case errors.As(err, &state):
@@ -457,6 +465,9 @@ func Describe(err error) Report {
 	var interrupted *InterruptedError
 	if errors.As(err, &interrupted) && interrupted.OrderID != uuid.Nil {
 		addDetails(&r, map[string]any{"orderId": interrupted.OrderID})
+	}
+	if interrupted != nil && interrupted.Phase == Killed {
+		addDetails(&r, map[string]any{"killed": true})
 	}
 	if errors.As(err, &apiErr) {
 		status := apiErr.StatusCode

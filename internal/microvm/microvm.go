@@ -11,6 +11,7 @@
 package microvm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -128,22 +129,45 @@ func (c *Client) http() *http.Client {
 }
 
 // Connect resumes the microVM if it is paused and returns its access token.
-// The microVM's timeout is only extended (the runtime's default, 300 s).
-func (c *Client) Connect(ctx context.Context, microVMID string, _ time.Duration) (*MicroVM, error) {
+// It asks the runtime to keep the microVM running for the lease (0 is the
+// runtime's default, 300 s); a runtime that refuses that lifetime (400) is
+// asked once more without one, and the refusal is a warning.
+func (c *Client) Connect(ctx context.Context, microVMID string, lease time.Duration) (*MicroVM, error) {
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 	u := "https://api." + c.Domain + "/v2/sandboxes/" + url.PathEscape(microVMID) + "/connect"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, http.NoBody)
+	seconds := int(leaseDuration(lease) / time.Second)
+	body := []byte(fmt.Sprintf(`{"timeout":%d}`, seconds))
+	sb, err := c.connect(ctx, u, body)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
+		if sb, err = c.connect(ctx, u, nil); err == nil {
+			c.warn(fmt.Sprintf("the runtime refused a microVM lifetime of %d s (%s); the microVM keeps the lifetime the runtime gives it", seconds, apiErr.Message))
+		}
+	}
+	return sb, err
+}
+
+// connect sends one connect, with body when it is not nil.
+func (c *Client) connect(ctx context.Context, u string, body []byte) (*MicroVM, error) {
+	var rd io.Reader = http.NoBody
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, rd)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("X-API-Key", c.APIKey)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := c.http().Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		// A cut answer is a network failure, like one with no answer.
 		return nil, &url.Error{Op: "read", URL: u, Err: err}
@@ -152,11 +176,11 @@ func (c *Client) Connect(ctx context.Context, microVMID string, _ time.Duration)
 		var e struct {
 			Message string `json:"message"`
 		}
-		_ = json.Unmarshal(body, &e)
+		_ = json.Unmarshal(b, &e)
 		return nil, &APIError{StatusCode: resp.StatusCode, Message: e.Message}
 	}
 	var sb MicroVM
-	if err := json.Unmarshal(body, &sb); err != nil || sb.MicroVMID == "" {
+	if err := json.Unmarshal(b, &sb); err != nil || sb.MicroVMID == "" {
 		return nil, &APIError{StatusCode: resp.StatusCode, Message: "unreadable connect answer"}
 	}
 	return &sb, nil

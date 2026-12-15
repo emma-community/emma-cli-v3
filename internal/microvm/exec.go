@@ -2,9 +2,14 @@ package microvm
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"strconv"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -70,50 +75,271 @@ func (e *UnkilledError) Error() string {
 // Unwrap returns the cause.
 func (e *UnkilledError) Unwrap() error { return e.Err }
 
-// leaseDuration is the lifetime a connect and a refresh ask for.
-func leaseDuration(l time.Duration) time.Duration { return l }
+// signalTimeout bounds one signal the CLI sends to the agent.
+const signalTimeout = 5 * time.Second
+
+// startDeadlineSlack is added to --timeout and the kill's waits in the start's
+// Connect-Timeout-Ms, so the agent's own deadline only ends a command the CLI
+// could not end.
+const startDeadlineSlack = 3 * time.Second
 
 // Exec runs cmd with args in sb, writing its stdout and stderr to the
 // writers as it runs. Stdin is closed. The command runs as it is, without a
 // shell: pass "sh", "-c", "…" for one.
-func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []string, stdout, stderr io.Writer, _ ExecOptions) (*Result, error) {
+//
+// From the agent's first event on, the CLI extends the microVM's lifetime
+// every half lease (see [ExecOptions.Lease]). A cancel of ctx or the end of
+// opts.Timeout ends the command: SIGTERM, then SIGKILL after [KillGrace]; its
+// end is then a [KilledError], or an [UnkilledError] when the CLI did not
+// see it end.
+func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []string, stdout, stderr io.Writer, opts ExecOptions) (*Result, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, &StreamError{Err: err}
+	}
 	domain := c.Domain
 	if sb.Domain != nil && *sb.Domain != "" {
 		domain = *sb.Domain
 	}
 	base := fmt.Sprintf("https://%d-%s.%s", envdPort, sb.MicroVMID, domain)
-	client := processconnect.NewProcessClient(c.http(), base)
+	r := &run{
+		c: c, client: processconnect.NewProcessClient(c.http(), base), tag: newTag(), stdout: stdout, stderr: stderr,
+		lease: newLeaseKeeper(c, sb.MicroVMID, opts.Lease), items: make(chan item), quit: make(chan struct{}),
+	}
+	if sb.EnvdAccessToken != nil {
+		r.token = *sb.EnvdAccessToken
+	}
 	noStdin := false
 	req := connect.NewRequest(&process.StartRequest{
 		Process: &process.ProcessConfig{Cmd: cmd, Args: args},
 		Stdin:   &noStdin,
+		Tag:     &r.tag,
 	})
-	if sb.EnvdAccessToken != nil {
-		req.Header().Set("X-Access-Token", *sb.EnvdAccessToken)
+	r.authorize(req.Header())
+	if opts.Timeout > 0 {
+		agentDeadline := opts.Timeout + KillGrace + KillConfirm + startDeadlineSlack
+		req.Header().Set("Connect-Timeout-Ms", strconv.FormatInt(agentDeadline.Milliseconds(), 10))
+		r.deadline = c.clock().NewTimer(opts.Timeout)
 	}
-	stream, err := client.Start(ctx, req)
+	// The stream outlives ctx: a cancel ends the command, then the stream.
+	streamCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	r.cancel = cancel
+	r.wg.Add(1)
+	go r.receive(streamCtx, req)
+	defer r.close()
+	return r.loop(ctx)
+}
+
+// newTag names a start so that a signal reaches its process.
+func newTag() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// item is an event of the agent, or the end of its stream.
+type item struct {
+	ev     *process.ProcessEvent
+	closed bool
+	err    error
+}
+
+// kill is the CLI ending the command. accepted reports whether the agent
+// took a signal; err is the last signal's error.
+type kill struct {
+	reason   KillReason
+	accepted bool
+	err      error
+}
+
+// run is one running command. Its loop is the only goroutine that touches
+// its state; receive only forwards the stream.
+type run struct {
+	c      *Client
+	client processconnect.ProcessClient
+	tag    string
+	token  string
+	stdout io.Writer
+	stderr io.Writer
+
+	cancel context.CancelFunc
+	items  chan item
+	quit   chan struct{}
+	wg     sync.WaitGroup
+
+	started bool
+	lease   *leaseKeeper
+	silence Timer
+	// deadline is --timeout; grace and confirm are the kill's waits.
+	deadline, grace, confirm Timer
+	kill                     *kill
+}
+
+func (r *run) authorize(h http.Header) {
+	if r.token != "" {
+		h.Set("X-Access-Token", r.token)
+	}
+}
+
+// receive starts the command and forwards the agent's events, then the end
+// of the stream, until the run is closed. The start runs here too: it may
+// wait for the agent's first answer, and a cancel must still end the command.
+func (r *run) receive(ctx context.Context, req *connect.Request[process.StartRequest]) {
+	defer r.wg.Done()
+	stream, err := r.client.Start(ctx, req)
 	if err != nil {
-		return nil, failure(ctx, err, false)
+		select {
+		case r.items <- item{closed: true, err: err}:
+		case <-r.quit:
+		}
+		return
 	}
 	defer func() { _ = stream.Close() }()
-	// Any message of the agent, a keepalive included, shows it took the request.
-	started := false
 	for stream.Receive() {
-		started = true
-		ev := stream.Msg().GetEvent()
-		switch {
-		case ev.GetData() != nil:
-			if err := write(ev.GetData(), stdout, stderr); err != nil {
-				return nil, err
-			}
-		case ev.GetEnd() != nil:
-			end := ev.GetEnd()
-			return &Result{ExitCode: int(end.GetExitCode()), Exited: end.GetExited(), Status: end.GetStatus(), Error: end.GetError()}, nil
+		select {
+		case r.items <- item{ev: stream.Msg().GetEvent()}:
+		case <-r.quit:
+			return
 		}
 	}
-	err = stream.Err()
-	if err == nil {
-		err = errors.New("the agent closed the stream before the command ended")
+	select {
+	case r.items <- item{closed: true, err: stream.Err()}:
+	case <-r.quit:
 	}
-	return nil, failure(ctx, err, started)
+}
+
+func (r *run) loop(ctx context.Context) (*Result, error) {
+	cancelled := ctx.Done()
+	for {
+		var err error
+		select {
+		case it := <-r.items:
+			if res, done, err := r.take(ctx, it); done {
+				return res, err
+			}
+		case <-cancelled:
+			cancelled = nil
+			err = r.end(KilledByCancel)
+		case <-timerC(r.deadline):
+			r.deadline = nil
+			err = r.end(KilledByTimeout)
+		case <-r.lease.due():
+			r.lease.refresh()
+		case answer := <-r.lease.results:
+			if err = r.lease.answered(answer); r.kill != nil {
+				err = nil // the kill's own waits bound it
+			}
+		case <-timerC(r.silence):
+			err = &StreamError{Err: fmt.Errorf("the agent sent nothing, not even a keepalive, for %s", silenceAfter(r.lease.cadence)), Lease: r.lease.failure}
+		case <-timerC(r.grace):
+			r.grace = nil
+			r.signal(process.Signal_SIGNAL_SIGKILL)
+			r.confirm = r.c.clock().NewTimer(KillConfirm)
+		case <-timerC(r.confirm):
+			r.confirm = nil
+			err = r.kill.err
+			if err == nil {
+				err = fmt.Errorf("no end within %s of SIGKILL", KillConfirm)
+			}
+			err = &UnkilledError{Reason: r.kill.reason, Signalled: r.kill.accepted, Err: err}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+// take handles an item of the stream; done reports whether the run is over.
+func (r *run) take(ctx context.Context, it item) (res *Result, done bool, err error) {
+	if it.closed {
+		err := it.err
+		if err == nil {
+			err = errors.New("the agent closed the stream before the command ended")
+		}
+		if r.kill != nil {
+			return nil, true, &UnkilledError{Reason: r.kill.reason, Signalled: r.kill.accepted, Err: err}
+		}
+		err = failure(ctx, err, r.started)
+		var se *StreamError
+		if errors.As(err, &se) {
+			se.Lease = r.lease.failure
+		}
+		return nil, true, err
+	}
+	// Any message of the agent, a keepalive included, shows it took the
+	// request, and that it is alive.
+	if !r.started && r.kill == nil {
+		r.lease.arm()
+	}
+	r.started = true
+	if r.kill == nil {
+		stop(r.silence)
+		r.silence = r.c.clock().NewTimer(silenceAfter(r.lease.cadence))
+	}
+	switch {
+	case it.ev.GetData() != nil:
+		if err := write(it.ev.GetData(), r.stdout, r.stderr); err != nil {
+			return nil, true, err
+		}
+	case it.ev.GetEnd() != nil:
+		end := it.ev.GetEnd()
+		res := &Result{ExitCode: int(end.GetExitCode()), Exited: end.GetExited(), Status: end.GetStatus(), Error: end.GetError()}
+		if r.kill != nil && r.kill.accepted {
+			return nil, true, &KilledError{Reason: r.kill.reason, Result: res}
+		}
+		return res, true, nil
+	}
+	return nil, false, nil
+}
+
+// end starts to end the command for reason: SIGTERM now, SIGKILL after the
+// grace. Only the first reason counts. A microVM the runtime said is not
+// running gets no signal: the command may run on when it resumes.
+func (r *run) end(reason KillReason) error {
+	if r.kill != nil {
+		return nil
+	}
+	r.kill = &kill{reason: reason}
+	r.lease.pause()
+	stop(r.silence)
+	r.silence = nil
+	if r.lease.notRunningVM() {
+		return &UnkilledError{Reason: reason, Err: fmt.Errorf("the runtime said the microVM is not running, it may be paused: %w", r.lease.failure)}
+	}
+	r.signal(process.Signal_SIGNAL_SIGTERM)
+	r.grace = r.c.clock().NewTimer(KillGrace)
+	return nil
+}
+
+// signal sends sig to the command by its tag.
+func (r *run) signal(sig process.Signal) {
+	ctx, cancel := context.WithTimeout(context.Background(), signalTimeout)
+	defer cancel()
+	req := connect.NewRequest(&process.SendSignalRequest{
+		Process: &process.ProcessSelector{Selector: &process.ProcessSelector_Tag{Tag: r.tag}},
+		Signal:  sig,
+	})
+	r.authorize(req.Header())
+	_, err := r.client.SendSignal(ctx, req)
+	r.kill.err = err
+	if err == nil {
+		r.kill.accepted = true
+	}
+}
+
+// close stops every timer and the refreshes, ends the stream and waits for
+// its receiver to close it.
+func (r *run) close() {
+	for _, t := range []Timer{r.deadline, r.silence, r.grace, r.confirm} {
+		stop(t)
+	}
+	r.lease.stop()
+	r.cancel()
+	close(r.quit)
+	r.wg.Wait()
+}
+
+func stop(t Timer) {
+	if t != nil {
+		t.Stop()
+	}
 }

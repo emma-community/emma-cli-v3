@@ -27,9 +27,13 @@ const (
 
 // execHarness runs Exec on the fake runtime with a fake clock.
 type execHarness struct {
+	t  *testing.T
 	c  *microvm.Client
 	rt *testutil.MicroVMRuntime
 	fc *testutil.FakeClock
+
+	// started is closed once a held command runs in the agent.
+	started <-chan struct{}
 
 	mu    sync.Mutex
 	warns []string
@@ -38,7 +42,7 @@ type execHarness struct {
 func newExecHarness(t *testing.T) *execHarness {
 	t.Helper()
 	c, rt := newClient(t)
-	h := &execHarness{c: c, rt: rt, fc: testutil.NewFakeClock()}
+	h := &execHarness{t: t, c: c, rt: rt, fc: testutil.NewFakeClock()}
 	rt.UseClock(h.fc)
 	c.Clock = h.fc
 	c.Warn = func(msg string) {
@@ -59,7 +63,7 @@ func (h *execHarness) warnings() []string {
 // pushed an end or broken.
 func (h *execHarness) hold() {
 	h.rt.Stream([]*process.ProcessEvent{testutil.KeepAlive()}, nil)
-	h.rt.Hold()
+	h.started = h.rt.Hold()
 }
 
 type execRun struct {
@@ -77,6 +81,15 @@ func (h *execHarness) start(ctx context.Context, opts microvm.ExecOptions) *exec
 		defer close(r.done)
 		r.res, r.err = h.c.Exec(ctx, &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "make", nil, &r.out, &r.out, opts)
 	}()
+	if h.started != nil {
+		// A held command runs in the agent before the test moves the clock:
+		// the deadline timer is armed before the command starts.
+		select {
+		case <-h.started:
+		case <-time.After(5 * time.Second):
+			h.t.Fatal("the held command did not start")
+		}
+	}
 	return r
 }
 
@@ -185,6 +198,9 @@ func TestConnect_LeaseRefusedRetriesWithoutBody(t *testing.T) {
 	}
 	if got := len(rt.ConnectBodies()); got != 4 {
 		t.Errorf("%d connect calls, want 4: one retry per connect", got)
+	}
+	if len(warns) != 1 {
+		t.Errorf("warnings %q: a refused retry is the error, not a warning", warns)
 	}
 }
 

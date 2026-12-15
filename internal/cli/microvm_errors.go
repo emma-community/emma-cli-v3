@@ -23,22 +23,39 @@ const (
 	// What the runtime's 400 and 409 on a connect usually mean; added after its own message.
 	hintLimit          = "the microVM may have reached its maximum lifetime (its own or the team's limit)"
 	hintNotRunning     = "the microVM is not running"
-	msgConnectNoAnswer = "the runtime did not answer the connect (it may have resumed the microVM); no command was started, so running it again is safe"
+	msgConnectNoAnswer = "the runtime did not answer the connect (it may have resumed the microVM); no command was started"
+	// What a broken stream may mean, with and without a refused extension of the microVM's lifetime.
+	hintPaused      = "the microVM may have paused"
+	hintMaybePaused = "the microVM may have paused, or the connection to it broke; the command may still be running"
 )
 
 // microVMError maps a failure of the microVM runtime to the CLI's exit codes:
 // a refused key or token is AUTH, another refusal API_REFUSAL, no usable
-// answer before the command started NO_USABLE_ANSWER (safe to retry), the
-// agent's own "nothing was started" NO_USABLE_ANSWER without saying a retry is
-// safe, and any other failure after the request was sent OUTCOME_UNKNOWN.
+// answer from the agent before the command started NO_USABLE_ANSWER (safe to
+// retry), a connect without an answer and the agent's own "nothing was
+// started" NO_USABLE_ANSWER without saying a retry is safe, a command the CLI
+// meant to end but did not see end exit 5 (it may still run), and any other
+// failure after the request was sent OUTCOME_UNKNOWN.
 func microVMError(ctx context.Context, err error) error {
+	var unkilled *microvm.UnkilledError
+	if errors.As(err, &unkilled) {
+		if unkilled.Reason == microvm.KilledByCancel {
+			return &exitcode.InterruptedError{Signal: signalOf(ctx), Phase: exitcode.Writing, Err: err,
+				Msg: fmt.Sprintf("interrupted by %s: %s", signalOf(ctx), unkilled.Error())}
+		}
+		return &exitcode.OutcomeUnknownError{Msg: "--timeout ran out: " + unkilled.Error(), Err: err}
+	}
 	var started *microvm.StreamError
 	if errors.As(err, &started) {
 		if cancelled(ctx, err) {
 			return &exitcode.InterruptedError{Signal: signalOf(ctx), Phase: exitcode.Writing, Err: err,
 				Msg: fmt.Sprintf("interrupted by %s while the command ran in the microVM: it may still be running", signalOf(ctx))}
 		}
-		return &exitcode.OutcomeUnknownError{Msg: started.Error(), Err: err}
+		hint := hintMaybePaused
+		if started.Lease != nil {
+			hint = fmt.Sprintf("%s, so %s", started.Lease, hintPaused)
+		}
+		return &exitcode.OutcomeUnknownError{Msg: started.Error() + "; " + hint, Err: err}
 	}
 	var notStarted *microvm.NotStartedError
 	if errors.As(err, &notStarted) {
@@ -93,7 +110,11 @@ func microVMError(ctx context.Context, err error) error {
 	// calls fail as connect errors, so no command was started.
 	var uerr *url.Error
 	if errors.As(err, &uerr) {
-		return &exitcode.NoAnswerError{Err: fmt.Errorf("%s: %w", msgConnectNoAnswer, err)}
+		// Exit 5 NO_USABLE_ANSWER, and not a NoAnswerError, which says a retry
+		// is safe: a connect that got no answer may still have resumed the
+		// microVM and extended its lifetime.
+		return &exitcode.Annotated{Code: exitcode.CodeNoUsableAnswer,
+			Err: &exitcode.OutcomeUnknownError{Msg: fmt.Sprintf("%s: %v", msgConnectNoAnswer, err), Err: err}}
 	}
 	return err
 }

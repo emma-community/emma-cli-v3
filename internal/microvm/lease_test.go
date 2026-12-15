@@ -1,6 +1,10 @@
 package microvm
 
 import (
+	"errors"
+	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -20,5 +24,78 @@ func TestLease_Durations(t *testing.T) {
 		if got := leaseDuration(in); got != want {
 			t.Errorf("leaseDuration(%s) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// keeper is a lease keeper whose refreshes go to rt, with the warnings it
+// gives.
+func keeper(rt roundTrip) (*leaseKeeper, *[]string) {
+	var warns []string
+	c := &Client{Domain: "microvm.example.com", HTTP: &http.Client{Transport: rt}, Warn: func(m string) { warns = append(warns, m) }}
+	return newLeaseKeeper(c, "vm", time.Minute), &warns
+}
+
+// A refresh with no answer within a half lease is given up, warned about
+// once, and sent again at once: the lifetime it extends runs out then.
+func TestLease_RefreshWithoutAnswer(t *testing.T) {
+	var calls atomic.Int32
+	k, warns := keeper(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	k.cadence = 10 * time.Millisecond
+	k.refresh()
+	for range 2 {
+		if err := k.answered(<-k.results); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k.stop()
+	if got := calls.Load(); got != 3 {
+		t.Errorf("%d refreshes, want 3", got)
+	}
+	if len(*warns) != 1 || !strings.Contains((*warns)[0], "no answer within 10ms") || k.tick != nil {
+		t.Errorf("warnings %q, tick %v", *warns, k.tick)
+	}
+}
+
+// A refresh that fails on the network is warned about and tried again a half
+// lease later.
+func TestLease_RefreshNetworkFailure(t *testing.T) {
+	k, warns := keeper(func(*http.Request) (*http.Response, error) { return nil, errors.New("connection refused") })
+	k.refresh()
+	if err := k.answered(<-k.results); err != nil || k.tick == nil {
+		t.Fatalf("err %v, tick %v", err, k.tick)
+	}
+	k.stop()
+	if len(*warns) != 1 || !strings.Contains((*warns)[0], "connection refused") {
+		t.Errorf("warnings %q", *warns)
+	}
+}
+
+// Only refreshes in a row that say the microVM is not running end the wait:
+// another answer in between starts the count again.
+func TestLease_NotRunningInARow(t *testing.T) {
+	answers := []int{http.StatusConflict, http.StatusInternalServerError, http.StatusConflict, http.StatusNoContent, http.StatusNotFound, http.StatusConflict}
+	i := 0
+	k, _ := keeper(func(*http.Request) (*http.Response, error) {
+		code := answers[i]
+		i++
+		return &http.Response{StatusCode: code, Body: http.NoBody}, nil
+	})
+	defer k.stop()
+	for n := range answers {
+		k.refresh()
+		err := k.answered(<-k.results)
+		var se *StreamError
+		if last := n == len(answers)-1; last != (err != nil) || last && (!errors.As(err, &se) || !strings.Contains(se.Lease.Error(), "409")) {
+			t.Fatalf("answer %d (%d): %v", n, answers[n], err)
+		}
+		stop(k.tick)
 	}
 }

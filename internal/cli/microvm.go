@@ -2,8 +2,11 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,6 +72,9 @@ Needs READ on the instance and the microVM settings (emma microvm --help).`,
 			if err != nil {
 				return err
 			}
+			if timeout < 0 {
+				return exitcode.Usagef("--timeout %s: want a positive duration, or 0 for none", timeout)
+			}
 			s, err := a.settings()
 			if err != nil {
 				return err
@@ -119,9 +125,29 @@ func microVMIDOf(in *emma.Instance) (string, error) {
 		Details: map[string]any{"instanceId": in.ProductInstanceId, "productKey": in.ProductKey}}
 }
 
-// leaseOf is the lifetime the microVM of in was ordered with (its
-// timeoutSeconds attribute); 0 when it has none.
-func leaseOf(_ *emma.Instance) time.Duration { return 0 }
+// LeaseAttribute is the attribute of a microVM instance with the lifetime,
+// in seconds, the microVM was ordered with.
+const LeaseAttribute = "timeoutSeconds"
+
+// leaseOf is the lifetime the microVM of in was ordered with: its
+// timeoutSeconds attribute when that is a positive whole number of seconds;
+// 0, the runtime's default, otherwise.
+func leaseOf(in *emma.Instance) time.Duration {
+	v, _ := attribute(in, LeaseAttribute)
+	var seconds float64
+	switch n := v.(type) {
+	case float64:
+		seconds = n
+	case int:
+		seconds = float64(n)
+	case string:
+		seconds, _ = strconv.ParseFloat(n, 64)
+	}
+	if seconds <= 0 || seconds != math.Trunc(seconds) || seconds > math.MaxInt32 {
+		return 0
+	}
+	return time.Duration(seconds) * time.Second
+}
 
 // execResult is what -o json prints for emma microvm exec.
 type execResult struct {
@@ -133,6 +159,9 @@ type execResult struct {
 	// Truncated is set when stdout or stderr went past execOutputCap and the
 	// rest was dropped; it is left out of a whole document.
 	Truncated bool `json:"truncated,omitempty" yaml:"truncated,omitempty"`
+	// Warnings are what a person would read on stderr, such as a refused
+	// extension of the microVM's lifetime; left out when there are none.
+	Warnings []string `json:"warnings,omitempty" yaml:"warnings,omitempty"`
 }
 
 // execOutputCap is how much of each of stdout and stderr a json or yaml
@@ -140,38 +169,66 @@ type execResult struct {
 const execOutputCap = 16 << 20
 
 func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, microVMID, cmd string, args []string, timeout time.Duration) error {
-	sc := &microvm.Client{Domain: s.MicroVMDomain, APIKey: s.MicroVMAPIKey, HTTP: a.HTTPClient, Clock: a.timers}
+	// A person reads the output as it comes; a document needs all of it, and
+	// the warnings go into it: stderr holds one document under -o json.
+	stream := a.format == output.Table || a.format == output.Name
+	var warnings []string
+	warn := func(msg string) { warnings = append(warnings, msg) }
+	if stream {
+		warn = func(msg string) { _, _ = fmt.Fprintln(a.IO.Err, "Warning: "+msg) }
+	}
+	sc := &microvm.Client{Domain: s.MicroVMDomain, APIKey: s.MicroVMAPIKey, HTTP: a.HTTPClient, Clock: a.timers, Warn: warn}
 	lease := leaseOf(in)
 	sb, err := sc.Connect(ctx, microVMID, lease)
 	if err != nil {
 		return microVMError(ctx, err)
 	}
-	// A person reads the output as it comes; a document needs all of it.
-	stream := a.format == output.Table || a.format == output.Name
 	stdout, stderr := newCappedBuffer(execOutputCap), newCappedBuffer(execOutputCap)
 	outW, errW := io.Writer(stdout), io.Writer(stderr)
 	if stream {
 		outW, errW = a.IO.Out, a.IO.Err
 	}
 	res, err := sc.Exec(ctx, sb, cmd, args, outW, errW, microvm.ExecOptions{Lease: lease, Timeout: timeout})
-	if err != nil {
+	var killed *microvm.KilledError
+	if errors.As(err, &killed) {
+		res = killed.Result
+	} else if err != nil {
 		return microVMError(ctx, err)
 	}
 	if !stream {
 		if err := a.render(output.View{Data: execResult{
 			InstanceID: in.ProductInstanceId.String(), MicroVMID: microVMID, ExitCode: res.ExitCode,
 			Stdout: string(stdout.Bytes()), Stderr: string(stderr.Bytes()),
-			Truncated: stdout.Truncated() || stderr.Truncated(),
+			Truncated: stdout.Truncated() || stderr.Truncated(), Warnings: warnings,
 		}}); err != nil {
 			return err
 		}
 	}
+	if killed != nil {
+		return killedError(ctx, killed, timeout)
+	}
 	if !res.Exited || res.ExitCode != 0 {
-		status := res.Status
-		if res.Error != "" {
-			status = strings.TrimSpace(status + " " + res.Error)
-		}
-		return &exitcode.CommandError{ExitCode: res.ExitCode, Status: status}
+		return &exitcode.CommandError{ExitCode: res.ExitCode, Status: statusOf(res)}
 	}
 	return nil
+}
+
+// statusOf is how the agent describes the end of a command.
+func statusOf(res *microvm.Result) string {
+	if res.Error == "" {
+		return res.Status
+	}
+	return strings.TrimSpace(res.Status + " " + res.Error)
+}
+
+// killedError is a command the CLI terminated and saw end: exit 4 for
+// --timeout, 130 or 143 for the user's signal.
+func killedError(ctx context.Context, killed *microvm.KilledError, timeout time.Duration) error {
+	status := statusOf(killed.Result)
+	if killed.Reason == microvm.KilledByTimeout {
+		return &exitcode.CommandTimeoutError{Status: status, Err: killed,
+			Msg: fmt.Sprintf("the command ran past --timeout %s and was terminated (%s); child processes may still run", timeout, status)}
+	}
+	return &exitcode.InterruptedError{Signal: signalOf(ctx), Phase: exitcode.Killed, Err: killed,
+		Msg: fmt.Sprintf("interrupted by %s: the command was terminated in the microVM (%s); child processes may still run", signalOf(ctx), status)}
 }

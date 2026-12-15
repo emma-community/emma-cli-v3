@@ -56,6 +56,13 @@ func awaitRun(t *testing.T, ch <-chan result) result {
 	}
 }
 
+// awaitStart waits until the command runs in the agent: the --timeout timer
+// is armed before it starts.
+func awaitStart(t *testing.T, rt *testutil.MicroVMRuntime) {
+	t.Helper()
+	waitFor(t, func() bool { return len(rt.Starts()) == 1 }, "the start")
+}
+
 func waitFor(t *testing.T, cond func() bool, what string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -129,8 +136,7 @@ func TestMicroVMExec_RefreshWarning(t *testing.T) {
 	ch := runAsync(h, "microvm", "exec", microVMInstance, "--", "make")
 	fc.AwaitTimer(t, fixtureCadence)
 	fc.Advance(fixtureCadence)
-	waitFor(t, func() bool { return len(rt.Refreshes()) == 1 }, "the refresh")
-	time.Sleep(20 * time.Millisecond)
+	fc.AwaitCreated(t, fixtureCadence, 2) // the answer was taken
 	rt.Push(endEvent(0, true, "exit status 0"))
 	r := awaitRun(t, ch)
 	if r.code != 0 || !strings.Contains(r.err, "Warning: the runtime refused to extend the microVM lifetime") || !strings.Contains(r.err, "429") {
@@ -138,6 +144,26 @@ func TestMicroVMExec_RefreshWarning(t *testing.T) {
 	}
 	if refs := rt.Refreshes(); refs[0].Duration != 120 || len(rt.Signals()) != 0 {
 		t.Errorf("refreshes %+v, signals %v", refs, rt.Signals())
+	}
+}
+
+// Under -o json the warnings go into the document: stderr holds nothing but
+// an error document.
+func TestMicroVMExec_RefreshWarningInTheDocument(t *testing.T) {
+	h, _, rt, fc := clockedHarness(t)
+	rt.OnRefresh(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) })
+	ch := runAsync(h, "microvm", "exec", microVMInstance, "-o", "json", "--", "make")
+	fc.AwaitTimer(t, fixtureCadence)
+	fc.Advance(fixtureCadence)
+	fc.AwaitCreated(t, fixtureCadence, 2) // the answer was taken
+	rt.Push(endEvent(0, true, "exit status 0"))
+	r := awaitRun(t, ch)
+	if r.code != 0 || r.err != "" {
+		t.Fatalf("code %d, stderr %q", r.code, r.err)
+	}
+	w, _ := decode(t, r.out)["warnings"].([]any)
+	if len(w) != 1 || !strings.Contains(w[0].(string), "refused to extend the microVM lifetime") || !strings.Contains(w[0].(string), "429") {
+		t.Errorf("warnings %v", w)
 	}
 }
 
@@ -189,6 +215,7 @@ func TestMicroVMExec_TimeoutKills(t *testing.T) {
 	h, _, rt, fc := clockedHarness(t)
 	ch := runAsync(h, "microvm", "exec", microVMInstance, "-o", "json", "--timeout", "2s", "--", "make")
 	fc.AwaitTimer(t, 2*time.Second)
+	awaitStart(t, rt)
 	fc.Advance(2 * time.Second)
 	r := awaitRun(t, ch)
 	if r.code != exitcode.Timeout {
@@ -216,6 +243,7 @@ func TestMicroVMExec_TimeoutNotConfirmed(t *testing.T) {
 	h, _, rt, fc := clockedHarness(t)
 	rt.Ignore(process.Signal_SIGNAL_SIGTERM, process.Signal_SIGNAL_SIGKILL)
 	ch := runAsync(h, "microvm", "exec", microVMInstance, "--timeout", "2s", "--", "make")
+	awaitStart(t, rt)
 	for _, d := range []time.Duration{2 * time.Second, microvm.KillGrace, microvm.KillConfirm} {
 		fc.AwaitTimer(t, d)
 		fc.Advance(d)
