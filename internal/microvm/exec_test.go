@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,11 +76,16 @@ type execRun struct {
 
 // start runs Exec in the background.
 func (h *execHarness) start(ctx context.Context, opts microvm.ExecOptions) *execRun {
-	r := &execRun{done: make(chan struct{})}
 	token := testutil.MicroVMAccessToken
+	return h.startOn(ctx, &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, opts)
+}
+
+// startOn runs Exec on sb in the background.
+func (h *execHarness) startOn(ctx context.Context, sb *microvm.MicroVM, opts microvm.ExecOptions) *execRun {
+	r := &execRun{done: make(chan struct{})}
 	go func() {
 		defer close(r.done)
-		r.res, r.err = h.c.Exec(ctx, &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "make", nil, &r.out, &r.out, opts)
+		r.res, r.err = h.c.Exec(ctx, sb, "make", nil, &r.out, &r.out, opts)
 	}()
 	if h.started != nil {
 		// A held command runs in the agent before the test moves the clock:
@@ -658,5 +664,138 @@ func TestExec_StreamBrokenDuringKill(t *testing.T) {
 	var unkilled *microvm.UnkilledError
 	if !errors.As(err, &unkilled) || !unkilled.Signalled || !strings.Contains(err.Error(), "gone") {
 		t.Fatalf("%T %v", err, err)
+	}
+}
+
+// retry is how soon a failed refresh is tried again, and how long one may go
+// unanswered: an eighth of the lease, at most 15 s.
+const retry = 15 * time.Second
+
+// A refresh that fails is tried again soon, not a half lease later when the
+// lifetime it should extend runs out; a granted one goes back to the half
+// lease.
+func TestExec_FailedRefreshIsRetriedSoon(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	answers := make(chan int, 2)
+	answers <- http.StatusInternalServerError
+	answers <- http.StatusNoContent
+	h.rt.OnRefresh(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(<-answers) })
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	h.tick(t, 1)
+	h.fc.AwaitCreated(t, retry, 2) // the give-up of the first, then its retry
+	h.fc.Advance(retry)
+	eventually(t, func() bool { return len(h.rt.Refreshes()) == 2 }, "the retry")
+	h.fc.AwaitCreated(t, cadence, 2) // granted: a half lease again
+	refs := h.rt.Refreshes()
+	if got := refs[1].At.Sub(refs[0].At); got != retry {
+		t.Errorf("retried %s after the failure, want %s", got, retry)
+	}
+	h.rt.Push(end(0, true, "exit status 0"))
+	if res, err := r.wait(t, h); err != nil || res.ExitCode != 0 || len(h.rt.Signals()) != 0 || len(h.warnings()) != 1 {
+		t.Fatalf("res %+v, err %v, signals %v, warnings %q", res, err, h.rt.Signals(), h.warnings())
+	}
+}
+
+// A refresh that does not answer within the retry interval is given up on
+// the CLI's clock and sent again at once, long before the lifetime ends.
+func TestExec_HungRefreshIsRetriedBeforeTheDeadline(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	var calls atomic.Int32
+	h.rt.OnRefresh(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			<-r.Context().Done()
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	h.tick(t, 1)
+	h.fc.AwaitTimer(t, retry)
+	h.fc.Advance(retry)
+	eventually(t, func() bool { return len(h.rt.Refreshes()) == 2 }, "the second refresh")
+	h.fc.AwaitCreated(t, cadence, 2)
+	refs := h.rt.Refreshes()
+	if got := refs[1].At.Sub(refs[0].At); got != retry {
+		t.Errorf("sent again %s after the hung one, want %s", got, retry)
+	}
+	h.rt.Push(end(0, true, "exit status 0"))
+	if _, err := r.wait(t, h); err != nil {
+		t.Fatal(err)
+	}
+	if w := h.warnings(); len(w) != 1 || !strings.Contains(w[0], "no answer within 15s") {
+		t.Errorf("warnings %q", w)
+	}
+}
+
+// Refreshes that keep failing are tried every retry interval until the
+// lifetime of the last granted extension (here the connect's, 120 s) ends,
+// then every half lease; the warning is given once, not per retry.
+func TestExec_RefreshFailuresUntilTheDeadline(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.OnRefresh(status(http.StatusInternalServerError))
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	h.tick(t, 1)              // at 60 s
+	for n := 2; n <= 5; n++ { // at 75, 90, 105 and 120 s
+		h.fc.AwaitCreated(t, retry, 2*(n-1))
+		h.fc.Advance(retry)
+		eventually(t, func() bool { return len(h.rt.Refreshes()) == n }, "a retry")
+	}
+	h.fc.AwaitCreated(t, cadence, 2) // past the deadline: a half lease again
+	h.fc.Advance(cadence - time.Second)
+	time.Sleep(20 * time.Millisecond)
+	if got := len(h.rt.Refreshes()); got != 5 {
+		t.Errorf("%d refreshes, want 5", got)
+	}
+	refs := h.rt.Refreshes()
+	if got := refs[4].At.Sub(refs[0].At); got != lease-cadence {
+		t.Errorf("last retry %s after the first refresh, want %s", got, lease-cadence)
+	}
+	h.rt.Push(end(0, true, "exit status 0"))
+	if _, err := r.wait(t, h); err != nil {
+		t.Fatal(err)
+	}
+	if w := h.warnings(); len(w) != 1 || !strings.Contains(w[0], "500") {
+		t.Errorf("warnings %q: want one", w)
+	}
+}
+
+// The connect is the first extension: the first refresh is due a half lease
+// after it, and sent at once when the agent's first event comes later.
+func TestExec_FirstRefreshCountsFromTheConnect(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		wait, due time.Duration
+	}{
+		{"event before the half lease", 20 * time.Second, cadence - 20*time.Second},
+		{"event after the half lease", cadence + 10*time.Second, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newExecHarness(t)
+			sb, err := h.c.Connect(context.Background(), testutil.MicroVMID, lease)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.fc.Advance(tc.wait)
+			h.hold()
+			r := h.startOn(context.Background(), sb, microvm.ExecOptions{Lease: lease})
+			if tc.due == 0 {
+				eventually(t, func() bool { return len(h.rt.Refreshes()) == 1 }, "the refresh at once")
+				if n := h.fc.Created(cadence); n != 0 {
+					t.Errorf("%d half-lease timers before the first refresh", n)
+				}
+			} else {
+				h.fc.AwaitTimer(t, tc.due)
+				if n := len(h.rt.Refreshes()); n != 0 {
+					t.Errorf("%d refreshes before the half lease", n)
+				}
+			}
+			h.rt.Push(end(0, true, "exit status 0"))
+			if _, err := r.wait(t, h); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
