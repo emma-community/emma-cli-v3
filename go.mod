@@ -1,12 +1,12 @@
 module github.com/emma-community/emma-cli-v3
 
-go 1.26.0
+go 1.27
 
-toolchain go1.26.11
+toolchain go1.27.5
 
 require (
 	connectrpc.com/connect v1.21.1
-	github.com/emma-community/emma-go-sdk-v3 v0.2.1
+	github.com/emma-community/emma-go-sdk-v3 v0.3.0
 	github.com/google/uuid v1.6.0
 	github.com/spf13/cobra v1.10.2
 	go.yaml.in/yaml/v3 v3.0.6
