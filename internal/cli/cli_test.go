@@ -251,6 +251,19 @@ func TestHTMLGatewayError(t *testing.T) {
 	if r.code != exitcode.Unknown || rep.Code != "NO_USABLE_ANSWER" || !strings.Contains(rep.Error, "retrying is safe") {
 		t.Errorf("an unreadable 200: exit %d, report %+v", r.code, rep)
 	}
+	// A broker read declares a JSON 503 (and broker main a JSON 502): a page
+	// labelled JSON in its place is the API error with its status and body
+	// preview (SDK v0.4.0), not a bare "undecodable api answer".
+	for _, status := range []int{502, 503} {
+		h, gw = commerce(t)
+		gw.On("GET", "{scope}/deployment-plans/"+planID, testutil.Reply(status, page))
+		r = h.run("plan", "get", planID, "-o", "json")
+		rep = parseReport(t, r.err)
+		if r.code != exitcode.Unknown || rep.Code != "NO_USABLE_ANSWER" || rep.Status == nil || *rep.Status != status ||
+			rep.Details["bodyPreview"] != page || !strings.Contains(rep.Error, "retrying is safe") {
+			t.Errorf("a broker %d page: exit %d, report %+v", status, r.code, rep)
+		}
+	}
 	// A 429 is "try later" and says how long.
 	h, gw = commerce(t)
 	gw.On("GET", "/v2/products", func(w http.ResponseWriter, r *http.Request) {

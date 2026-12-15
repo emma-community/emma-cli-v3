@@ -60,6 +60,13 @@ Other changes:
   ran to about 500 columns for a machine.
 - Built with Go 1.27 (toolchain go1.27.5) and `emma-go-sdk-v3` v0.3.0; no
   change in behaviour.
+- On `emma-go-sdk-v3` v0.4.0 (broker spec v0.2.5, catalog spec v0.10.0).
+- From `emma-go-sdk-v3` v0.4.0: an error page in place of the JSON error a
+  broker call declares (a 503 or 502 page labelled JSON, from the gateway or
+  a proxy) now reports its HTTP status and a `bodyPreview` of the page under
+  `-o json`, as every other unreadable error answer does. Before, it said
+  only "undecodable api answer". The exit code is still 5
+  (`NO_USABLE_ANSWER`).
 
 ## v0.1.0 (2026-12-07)
 
