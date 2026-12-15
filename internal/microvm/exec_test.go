@@ -919,6 +919,29 @@ func TestExec_WriteErrorKills(t *testing.T) {
 	}
 }
 
+// An output write that fails after the runtime said the microVM is not
+// running sends no signal, as any kill then: the error keeps the write error
+// and says the command may still run.
+func TestExec_WriteErrorOnANotRunningVM(t *testing.T) {
+	h := newExecHarness(t)
+	h.out = failingWriter{syscall.ENOSPC, new(atomic.Int32)}
+	h.hold()
+	h.rt.OnRefresh(status(http.StatusConflict))
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	h.tick(t, 1)
+	eventually(t, func() bool { return len(h.warnings()) == 1 }, "the warning")
+	h.rt.Push(testutil.Run([]byte("late"), nil, 0)[1])
+	_, err := r.wait(t, h)
+	var oe *microvm.OutputError
+	var unkilled *microvm.UnkilledError
+	if !errors.As(err, &oe) || !errors.Is(err, syscall.ENOSPC) || !errors.As(oe.Kill, &unkilled) || unkilled.Signalled || len(h.rt.Signals()) != 0 {
+		t.Fatalf("%T %v, signals %v", err, err, h.rt.Signals())
+	}
+	if !strings.Contains(err.Error(), "could not write the command's output") || !strings.Contains(err.Error(), "not running") {
+		t.Errorf("message %q", err)
+	}
+}
+
 // A granted refresh moves the deadline of the retries: a failure after it is
 // tried again soon, though the lifetime the connect gave has run out.
 func TestExec_GrantedRefreshMovesTheRetryDeadline(t *testing.T) {
