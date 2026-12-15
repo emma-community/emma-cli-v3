@@ -567,6 +567,7 @@ func TestExec_EndDuringASlowSIGKILLWins(t *testing.T) {
 		h.fc.Advance(microvm.KillConfirm)
 	})
 	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.fc.AwaitTimer(t, cadence) // the keepalive is taken: the end is the next item
 	h.fc.AwaitTimer(t, time.Second)
 	h.fc.Advance(time.Second)
 	h.fc.AwaitTimer(t, microvm.KillGrace)
@@ -593,6 +594,8 @@ func TestExec_EndDuringASlowSIGTERMWins(t *testing.T) {
 		h.fc.Advance(microvm.KillGrace)
 	})
 	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	// The keepalive is taken (it arms the lease): the end is the next item.
+	h.fc.AwaitTimer(t, cadence)
 	h.fc.AwaitTimer(t, time.Second)
 	h.fc.Advance(time.Second)
 	_, err := r.wait(t, h)
