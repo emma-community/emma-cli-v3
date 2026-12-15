@@ -71,6 +71,20 @@ func (e *APIError) Error() string {
 // in part or to the end.
 type StreamError struct{ Err error }
 
+// NotStartedError is a failure before the agent sent any event that the
+// agent itself reported (a connect end-stream error frame) with a code that
+// says it started nothing: the microVM was frozen or the start timed out
+// before the fork.
+type NotStartedError struct{ Err error }
+
+// Error returns the cause's message.
+func (e *NotStartedError) Error() string {
+	return "the runtime reports that nothing was started: " + e.Err.Error()
+}
+
+// Unwrap returns the cause.
+func (e *NotStartedError) Unwrap() error { return e.Err }
+
 // Error returns the cause's message.
 func (e *StreamError) Error() string {
 	return "the command was started, its outcome is unknown: " + e.Err.Error()
@@ -197,12 +211,17 @@ func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []strin
 	if err == nil {
 		err = errors.New("the agent closed the stream before the command ended")
 	}
-	// The start request was sent: unless the agent refused it or was never
-	// reached, the command may have started before the first event.
+	return nil, failure(ctx, err, started)
+}
+
+// failure classifies a failed start or stream. The start request was sent:
+// unless the agent refused it or was never reached, the command may have
+// started before the first event.
+func failure(ctx context.Context, err error, started bool) error {
 	if started || ctx.Err() != nil || !notStarted(err) {
-		return nil, &StreamError{Err: err}
+		return &StreamError{Err: err}
 	}
-	return nil, err
+	return err
 }
 
 // notStarted reports whether err shows the agent did not take the start

@@ -125,3 +125,45 @@ func TestMicroVMExec_AuthSourcesEndToEnd(t *testing.T) {
 		t.Errorf("start failure used the connect message: %s", r.err)
 	}
 }
+
+const notStartedMsg = "the runtime reports that nothing was started in the microVM; verify before re-running a command that is not idempotent"
+
+// F2: the agent's own "nothing was started" before any event is exit 5 with
+// the report code NO_USABLE_ANSWER, and the message tells the user to verify;
+// the CLI never says that running it again is safe.
+func TestMicroVMExec_NotStartedEndToEnd(t *testing.T) {
+	for _, code := range []connect.Code{connect.CodeUnavailable, connect.CodeDeadlineExceeded} {
+		h, _, rt := microVMHarness(t)
+		rt.Stream(nil, connect.NewError(code, errors.New("the microVM is frozen")))
+		r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make")
+		e := decode(t, r.err)
+		msg, _ := e["error"].(string)
+		if r.code != exitcode.Unknown || e["code"] != exitcode.CodeNoUsableAnswer || !strings.Contains(msg, notStartedMsg) ||
+			strings.Contains(msg, "retrying is safe") || strings.Contains(msg, "running it again is safe") {
+			t.Errorf("%v: exit %d, stderr %v", code, r.code, e)
+		}
+	}
+	// Plain text output too.
+	h, _, rt := microVMHarness(t)
+	rt.Stream(nil, connect.NewError(connect.CodeUnavailable, errors.New("the microVM is frozen")))
+	if r := h.run("microvm", "exec", microVMInstance, "--", "make"); r.code != exitcode.Unknown || !strings.Contains(r.err, notStartedMsg) {
+		t.Errorf("text: exit %d: %s", r.code, r.err)
+	}
+}
+
+// The same codes made up by the client or sent by a proxy, or sent after the
+// first event, keep the outcome unknown (OUTCOME_UNKNOWN).
+func TestMicroVMExec_NotTheAgentsWordEndToEnd(t *testing.T) {
+	h, _, rt := microVMHarness(t)
+	rt.OnAgent(testutil.Reply(http.StatusServiceUnavailable, "unavailable"))
+	r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make")
+	if e := decode(t, r.err); r.code != exitcode.Unknown || e["code"] != exitcode.CodeOutcomeUnknown || strings.Contains(e["error"].(string), "is safe") {
+		t.Errorf("proxy 503: exit %d, stderr %v", r.code, e)
+	}
+	h, _, rt = microVMHarness(t)
+	rt.Stream(testutil.Run(nil, nil, 0)[:1], connect.NewError(connect.CodeUnavailable, errors.New("the microVM is frozen")))
+	r = h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make")
+	if e := decode(t, r.err); r.code != exitcode.Unknown || e["code"] != exitcode.CodeOutcomeUnknown {
+		t.Errorf("after the start event: exit %d, stderr %v", r.code, e)
+	}
+}

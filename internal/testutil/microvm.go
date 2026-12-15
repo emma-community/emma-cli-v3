@@ -18,6 +18,9 @@ import (
 	"github.com/emma-community/emma-cli-v3/internal/microvm/envd/process/processconnect"
 )
 
+// envdPort is the port of the agent in every microVM.
+const envdPort = 49983
+
 // Values of the fake microVM runtime.
 const (
 	MicroVMDomain      = "microvm.test"
@@ -42,6 +45,9 @@ type MicroVMRuntime struct {
 	// started, when set, is closed once the agent sent the events, and the
 	// stream then stays open until the client goes away.
 	started chan struct{}
+	// agent, when set, answers every request to the agent's host instead of
+	// the Process service: a proxy in front of it, or a connection cut.
+	agent http.HandlerFunc
 	// unreachable makes connecting to the agent fail.
 	unreachable bool
 	starts      []*process.StartRequest
@@ -62,7 +68,12 @@ func NewMicroVMRuntime(t testing.TB) *MicroVMRuntime {
 	rt.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rt.mu.Lock()
 		rt.hosts = append(rt.hosts, r.Host)
+		agent := rt.agent
 		rt.mu.Unlock()
+		if agent != nil && strings.HasPrefix(r.Host, fmt.Sprintf("%d-", envdPort)) {
+			agent(w, r)
+			return
+		}
 		mux.ServeHTTP(w, r)
 	}))
 	t.Cleanup(rt.Server.Close)
@@ -97,6 +108,15 @@ func (rt *MicroVMRuntime) Stream(evs []*process.ProcessEvent, err error) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.events, rt.err = evs, err
+}
+
+// OnAgent makes h answer every request to the agent's host, in place of the
+// Process service: for what a real agent never sends, such as a proxy's plain
+// HTTP status or a connection cut before any answer.
+func (rt *MicroVMRuntime) OnAgent(h http.HandlerFunc) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.agent = h
 }
 
 // Unreachable makes connecting to the agent fail, as when its host does not

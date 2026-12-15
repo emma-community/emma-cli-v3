@@ -122,6 +122,85 @@ func TestExec_RefusedBeforeStart(t *testing.T) {
 	}
 }
 
+// exec runs a command on the fake runtime's microVM.
+func exec(t *testing.T, c *microvm.Client) error {
+	t.Helper()
+	token := testutil.MicroVMAccessToken
+	_, err := c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "make", nil, &bytes.Buffer{}, &bytes.Buffer{})
+	return err
+}
+
+// The agent's own end-stream error before any event, with a code that means
+// nothing was forked, is a NotStartedError; the same codes after an event, or
+// any other code, keep the command's outcome unknown. A message of any kind,
+// a keepalive included, proves the agent took the request.
+func TestExec_ServerSentNotStarted(t *testing.T) {
+	start := testutil.Run(nil, nil, 0)[:1]
+	keepalive := []*process.ProcessEvent{{Event: &process.ProcessEvent_Keepalive{Keepalive: &process.ProcessEvent_KeepAlive{}}}}
+	withData := testutil.Run([]byte("part"), nil, 0)[:2]
+	for _, tc := range []struct {
+		name       string
+		events     []*process.ProcessEvent
+		code       connect.Code
+		notStarted bool
+	}{
+		{"Unavailable, no event", nil, connect.CodeUnavailable, true},
+		{"DeadlineExceeded, no event", nil, connect.CodeDeadlineExceeded, true},
+		{"Unavailable after the start event", start, connect.CodeUnavailable, false},
+		{"DeadlineExceeded after output", withData, connect.CodeDeadlineExceeded, false},
+		{"Unavailable after a keepalive", keepalive, connect.CodeUnavailable, false},
+		{"Internal, no event", nil, connect.CodeInternal, false},
+		{"Unknown, no event", nil, connect.CodeUnknown, false},
+		{"Aborted, no event", nil, connect.CodeAborted, false},
+	} {
+		c, rt := newClient(t)
+		rt.Stream(tc.events, connect.NewError(tc.code, errors.New("agent says")))
+		for range 2 { // no state is kept between runs
+			err := exec(t, c)
+			var ns *microvm.NotStartedError
+			var se *microvm.StreamError
+			if got := errors.As(err, &ns); got != tc.notStarted || errors.As(err, &se) == tc.notStarted {
+				t.Errorf("%s: %T %v", tc.name, err, err)
+				continue
+			}
+			if !connect.IsWireError(err) || connect.CodeOf(err) != tc.code {
+				t.Errorf("%s: cause is not the agent's %v: %v", tc.name, tc.code, err)
+			}
+		}
+	}
+}
+
+// What the client makes up for a failure of the transport is never the
+// agent's word: a connection cut before any answer and a proxy's plain 502 or
+// 503 are both Unavailable to the client, and both leave the outcome unknown.
+func TestExec_NotTheAgentsWordIsUnknown(t *testing.T) {
+	cut := func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		h    http.HandlerFunc
+	}{
+		{"connection cut", cut},
+		{"proxy 502", testutil.Reply(http.StatusBadGateway, "the agent is frozen; Unavailable")},
+		{"proxy 503", testutil.Reply(http.StatusServiceUnavailable, "the agent is frozen; Unavailable")},
+	} {
+		c, rt := newClient(t)
+		rt.OnAgent(tc.h)
+		err := exec(t, c)
+		var se *microvm.StreamError
+		if !errors.As(err, &se) || errors.As(err, new(*microvm.NotStartedError)) {
+			t.Fatalf("%s: %T %v", tc.name, err, err)
+		}
+		if connect.IsWireError(err) || connect.CodeOf(err) != connect.CodeUnavailable {
+			t.Errorf("%s: want a client-made Unavailable, got wire=%v code=%v: %v", tc.name, connect.IsWireError(err), connect.CodeOf(err), err)
+		}
+	}
+}
+
 func TestConnect_Refusals(t *testing.T) {
 	c, rt := newClient(t)
 	_, err := c.Connect(context.Background(), "gone")
