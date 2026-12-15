@@ -84,7 +84,7 @@ git clone https://github.com/emma-community/emma-cli-v3 && cd emma-cli-v3
 make emma          # ./emma, with the version stamped in
 ```
 
-Requires Go 1.26 or later.
+Requires Go 1.27 or later.
 
 ## Log in
 

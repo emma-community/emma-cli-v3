@@ -58,7 +58,7 @@ snapshot:
 
 # Known vulnerabilities in the dependencies and the standard library.
 vuln:
-	$(GO) run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+	$(GO) run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
 # Regenerates the client of the microVM agent (envd) from
 # internal/microvm/envd/process/process.proto, a copy of the runtime's

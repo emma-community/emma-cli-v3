@@ -109,6 +109,21 @@ Other changes:
   each attribute once, required ones first, and counts the rest past about 60
   characters (`+17 more (-o json lists them)`); it left out no key before and
   ran to about 500 columns for a machine.
+- Built with Go 1.27 (toolchain go1.27.5) and `emma-go-sdk-v3` v0.3.0; no
+  change in behaviour.
+- On `emma-go-sdk-v3` v0.4.0 (broker spec v0.2.5, catalog spec v0.10.0).
+- From `emma-go-sdk-v3` v0.4.0: an error page in place of the JSON error a
+  broker call declares (a 503 or 502 page labelled JSON, from the gateway or
+  a proxy) now reports its HTTP status and a `bodyPreview` of the page under
+  `-o json`, as every other unreadable error answer does. Before, it said
+  only "undecodable api answer". The exit code is still 5
+  (`NO_USABLE_ANSWER`).
+- Plan files may name a configuration (a Kubernetes cluster's node group)
+  in a line's `links`: `counterpartConfigurationId`, `counterpartProductKey`,
+  `configuration` and `linkAttributes`, on the `FROM` side, as the broker
+  takes them. `plan check`, `plan create` and `apply` send them as written
+  (they passed through untyped before; a test now holds it). A price quote of a template's lines sends a configuration link under the
+  line's `links`; every other link stays a parent.
 
 ## v0.1.0 (2026-12-07)
 

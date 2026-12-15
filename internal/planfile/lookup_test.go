@@ -42,6 +42,53 @@ func TestPriceLines(t *testing.T) {
 	}
 }
 
+// nodeGroup is a configuration link to a Kubernetes node group, as a file
+// writes it.
+const nodeGroup = `{"side":"FROM","counterpartConfigurationId":"00000000-0000-4000-8000-0000000c0f01",` +
+	`"counterpartProductKey":"kubernetes-node-group",` +
+	`"configuration":{"attributes":{"dataCenterName":"fsn1"},"parts":{"virtualMachine.volume":[{"sizeGb":16}]}},` +
+	`"linkAttributes":{"priority":1}}`
+
+// TestLink_Configuration: a configuration link reads and writes back byte
+// for byte, is quoted as a link of its line, never a parent, and the
+// commented file names what it configures.
+func TestLink_Configuration(t *testing.T) {
+	var l Link
+	if err := json.Unmarshal([]byte(nodeGroup), &l); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := json.Marshal(l); err != nil || string(b) != nodeGroup {
+		t.Errorf("round trip %s, %v", b, err)
+	}
+	if b, _ := json.Marshal(Link{Side: "TO", CounterpartEphemeralID: rootID.String()}); string(b) != `{"side":"TO","counterpartEphemeralId":"`+rootID.String()+`"}` {
+		t.Errorf("a link to a line %s", b)
+	}
+
+	f, top := recorded(t, "prerequisite-resolution-vm.json")
+	top.Prerequisites = nil
+	if err := f.AddTopology(top); err != nil {
+		t.Fatal(err)
+	}
+	f.Products[0].Links = append(f.Products[0].Links, l)
+	lines := f.PriceLines()
+	if lines[0].Parents != nil || lines[0].Links == nil || len(*lines[0].Links) != 1 {
+		t.Fatalf("line %+v", lines[0])
+	}
+	b, _ := json.Marshal(*lines[0].Links)
+	if want := `[{"configuration":{"attributes":{"dataCenterName":"fsn1"},"parts":{"virtualMachine.volume":[{"sizeGb":16}]}},` +
+		`"counterpartConfigurationId":"00000000-0000-4000-8000-0000000c0f01","counterpartProductKey":"kubernetes-node-group",` +
+		`"linkAttributes":{"priority":1},"side":"FROM"}]`; string(b) != want {
+		t.Errorf("quote links %s", b)
+	}
+	if lines[1].Links != nil || lines[1].Parents == nil {
+		t.Errorf("member line %+v", lines[1])
+	}
+	y, err := f.Commented()
+	if err != nil || !strings.Contains(string(y), "# configuration of kubernetes-node-group") {
+		t.Errorf("commented %s, %v", y, err)
+	}
+}
+
 // TestFillOffer fills or offers an attribute on every line where it is a
 // placeholder, and reads the product line's values.
 func TestFillOffer(t *testing.T) {
