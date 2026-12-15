@@ -3,6 +3,7 @@ package microvm
 import (
 	"context"
 	"errors"
+	"strings"
 	"net"
 	"testing"
 
@@ -66,5 +67,13 @@ func TestFailure(t *testing.T) {
 				t.Errorf("%s: raw error %v", tc.name, got)
 			}
 		}
+	}
+}
+
+func TestNotStartedError_MessageAndCause(t *testing.T) {
+	cause := errors.New("the microVM is frozen")
+	err := &NotStartedError{Err: cause}
+	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "nothing was started") || !strings.Contains(err.Error(), cause.Error()) {
+		t.Errorf("%q", err)
 	}
 }
