@@ -9,10 +9,10 @@ exit codes may change before 1.0; each change is listed under Behaviour changes.
 
 Behaviour changes:
 
-- Every command: the final error on stderr is waited for at most 1 s, so a
+- Every command: writing the final error to stderr waits at most 1 s, so a
   stderr that stopped reading (a paused terminal) no longer holds back the
-  exit code; the error is then lost. Documents on stdout are still written in
-  full.
+  exit code at that write; the error is then lost. Other notes on stderr and
+  documents on stdout are written as before.
 - `emma product template`: placed, a `--set` `providerComputeType` now fills
   the `cpuType`, `cpuCount` and `ramSizeMb` that type fixes, unless `--set`
   gives them. Before, a SHARED-only type such as Hetzner's cx23 kept the

@@ -22,8 +22,8 @@ Rules for scripts and AI agents that run the `emma` CLI.
 
 - On failure, stderr under `-o json` is one document:
   `{"error": "...", "status": 403|null, "code": "FORBIDDEN", "details": {...}|null}`.
-  It is waited for at most 1 s: a stderr nobody reads loses it, the exit code
-  still arrives. Documents on stdout are written in full.
+  Writing it waits at most 1 s: a stderr nobody reads loses it, and it does
+  not hold back the exit code. Documents on stdout are written in full.
 - Lists are `{"items": [...], "page", "size", "total"}`; use `-o name` for ids
   only, one per line.
 
@@ -265,8 +265,8 @@ emma microvm exec "$id" -o json -- sh -c 'python3 --version'
 #      that the output is cut short. A stalled stdout or stderr reader does
 #      not hold off --timeout or Ctrl-C; output during the kill is then cut
 #      short, with one warning. Its warnings on stderr, the connect's
-#      included, and the final error are each waited for at most 1 s, so a
-#      stderr that stopped reading never holds back the exit code.
+#      included, and the final error are each waited for at most 1 s: none
+#      of them holds back the exit code.
 #   5 NO_USABLE_ANSWER: the connect got no usable answer, or the agent says
 #      nothing was started; a retry is not promised safe (the connect may
 #      have resumed the microVM): verify first when the command is not
