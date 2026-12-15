@@ -36,6 +36,35 @@ func TestCappedBuffer(t *testing.T) {
 	}
 }
 
+// A cut inside a UTF-8 character backs off to its start, also when the
+// character began in an earlier write; nothing is kept after a cut. Bytes
+// that are not UTF-8 are kept as they are.
+func TestCappedBuffer_RuneBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		limit  int64
+		writes []string
+		want   string
+	}{
+		{"two-byte character cut", 5, []string{"abcdé"}, "abcd"},
+		{"four-byte character cut after its first byte", 4, []string{"abc😀"}, "abc"},
+		{"character begun in an earlier write", 4, []string{"abc\xe2", "\x82\xac"}, "abc"},
+		{"character that fits whole", 5, []string{"abcé", "x"}, "abcé"},
+		{"nothing kept after a cut", 5, []string{"abcdé", "x"}, "abcd"},
+		{"bytes that are not UTF-8", 3, []string{"a\xff\xfe\xfd"}, "a\xff\xfe"},
+	} {
+		b := newCappedBuffer(tc.limit)
+		for _, w := range tc.writes {
+			if n, err := b.Write([]byte(w)); n != len(w) || err != nil {
+				t.Fatalf("%s: Write(%q) = %d, %v", tc.name, w, n, err)
+			}
+		}
+		if string(b.Bytes()) != tc.want || !b.Truncated() {
+			t.Errorf("%s: %q truncated=%v, want %q", tc.name, b.Bytes(), b.Truncated(), tc.want)
+		}
+	}
+}
+
 func TestCappedBuffer_LargeCap(t *testing.T) {
 	const limit = 16 << 20
 	b := newCappedBuffer(limit)
