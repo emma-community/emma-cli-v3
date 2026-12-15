@@ -192,7 +192,9 @@ func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, mi
 	warn := warnings.add
 	errOut := a.errStream()
 	if stream {
-		warn = func(msg string) { _, _ = fmt.Fprintln(errOut, "Warning: "+msg) }
+		// The connect's warning too: a stderr that stopped reading holds off
+		// neither --timeout nor the exit code.
+		warn = func(msg string) { errOut.writeDiagnostic([]byte("Warning: " + msg + "\n")) }
 	}
 	sc := &microvm.Client{Domain: s.MicroVMDomain, APIKey: s.MicroVMAPIKey, HTTP: a.HTTPClient, Clock: a.timers, Warn: warn}
 	lease := leaseOf(in)

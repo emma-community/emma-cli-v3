@@ -134,8 +134,8 @@ func classify(ctx context.Context, err error) error {
 }
 
 // Run executes args and returns the exit code. Errors are written to the
-// error stream: as {error, status, code, details} under -o json or yaml,
-// else as one "Error: …" line.
+// error stream, waited for diagnosticBudget at most: as {error, status, code,
+// details} under -o json or yaml, else as one "Error: …" line.
 func Run(ctx context.Context, args []string, streams *cmdutil.IOStreams, getenv func(string) string) int {
 	return (&App{IO: streams, Getenv: getenv}).Run(ctx, args)
 }
@@ -157,7 +157,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	}
 	var doc bytes.Buffer
 	_ = output.RenderError(&doc, f, err)
-	a.errStream().writeLast(doc.Bytes())
+	a.errStream().writeDiagnostic(doc.Bytes())
 	return exitcode.Of(err)
 }
 

@@ -9,6 +9,10 @@ exit codes may change before 1.0; each change is listed under Behaviour changes.
 
 Behaviour changes:
 
+- Every command: the final error on stderr is waited for at most 1 s, so a
+  stderr that stopped reading (a paused terminal) no longer holds back the
+  exit code; the error is then lost. Documents on stdout are still written in
+  full.
 - `emma product template`: placed, a `--set` `providerComputeType` now fills
   the `cpuType`, `cpuCount` and `ramSizeMb` that type fixes, unless `--set`
   gives them. Before, a SHARED-only type such as Hetzner's cx23 kept the
@@ -69,9 +73,9 @@ Behaviour changes:
   stalled stderr that the warnings go to; output that arrives while the
   command is being terminated and the reader is still busy, or a last write
   the reader has not taken when the command ends, is cut short with one
-  warning. When a write on stderr is still stuck at the end of the run, the
-  final error waits for it only briefly, so the exit code still arrives. A
-  closed pipe still ends the CLI by SIGPIPE, with no signal to the command.
+  warning. Its warnings on stderr, the connect's included, are each waited
+  for at most 1 s. A closed pipe still ends the CLI by SIGPIPE, with no
+  signal to the command.
 - `emma microvm exec --timeout D` is new: it terminates the command after D
   (SIGTERM, then SIGKILL 5 s later) and exits 4 `TIMEOUT` with
   `details.killed` and `details.status`; the document keeps the output.

@@ -303,7 +303,7 @@ command may still be running. When the CLI cannot write the command's output
 `OUTCOME_UNKNOWN` with the write error: the command may still be running or
 may have ended; a write that fails while the command
 is already being terminated (`--timeout`, Ctrl-C) keeps that exit and warns
-that the output is cut short. A stalled output reader (a pager nobody scrolls), or a stalled stderr that the warnings go to, does not hold off `--timeout`, Ctrl-C or the lifetime extensions; output that arrives while the command is being terminated and the reader is still busy, or a last write the reader has not taken when the command ends, is cut short with one warning. When a write on stderr is still stuck at the end of the run, the final error waits for it only briefly, so the exit code still arrives. A closed pipe (`| head`) ends the CLI
+that the output is cut short. A stalled output reader (a pager nobody scrolls), or a stalled stderr that the warnings go to, does not hold off `--timeout`, Ctrl-C or the lifetime extensions; output that arrives while the command is being terminated and the reader is still busy, or a last write the reader has not taken when the command ends, is cut short with one warning. Its warnings on stderr, the connect's included, are each waited for at most 1 s, as the final error is (see below), so a stderr that stopped reading never holds back the exit code. A closed pipe (`| head`) ends the CLI
 by SIGPIPE as for any program, and then no signal is sent: the command in the
 microVM runs on.
 
@@ -493,8 +493,10 @@ or value exits 1.
 - `-o yaml`: the JSON document as YAML (same keys).
 - `-o name`: one id or name per line, to pipe into another command.
 
-Results go to stdout; errors and notes go to stderr. Under `-o json` (and
-`-o yaml`) an error is a document on stderr:
+Results go to stdout; errors and notes go to stderr. The final error on
+stderr, of every command, is waited for at most 1 s: a stderr that stopped
+reading does not hold back the exit code. Documents on stdout are written in
+full. Under `-o json` (and `-o yaml`) an error is a document on stderr:
 
 ```json
 {"error": "emma: GET /external/v1/projects: HTTP 403 FORBIDDEN: …", "status": 403, "code": "FORBIDDEN", "details": null}

@@ -21,30 +21,23 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 	return s.w.Write(p)
 }
 
-// stalledWait is how long the last write waits for a stalled reader: as long
-// as a run waits for its own last write.
-const stalledWait = 200 * time.Millisecond
+// diagnosticBudget is how long the CLI waits for a diagnostic of its own on
+// stderr, such as the final error: long enough for a slow but live reader,
+// short enough that the exit code always arrives.
+const diagnosticBudget = 1 * time.Second
 
-// writeLast writes p, the CLI's final error, and drops its error as the CLI
-// does for its error output. When another write holds the stream, such as one
-// a run gave up on or a warning left behind it, p is written from a goroutine
-// of its own, which also waits for the lock, and waited for stalledWait at
-// most, so that the exit code still arrives; the process's exit ends that
-// goroutine.
-func (s *syncWriter) writeLast(p []byte) {
-	// TryLock decides and takes the stream in one step: no other write can
-	// start between a check and this write.
-	if s.mu.TryLock() {
-		defer s.mu.Unlock()
-		_, _ = s.w.Write(p)
-		return
-	}
+// writeDiagnostic writes p and drops its error, as the CLI does for its error
+// output. The write, with its wait for the stream, runs on a goroutine of its
+// own that is waited for diagnosticBudget at most: a reader that stopped
+// reading, or a write it left holding the stream, cannot keep the CLI from
+// going on. A write left behind ends with the process.
+func (s *syncWriter) writeDiagnostic(p []byte) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		_, _ = s.Write(p)
 	}()
-	t := time.NewTimer(stalledWait)
+	t := time.NewTimer(diagnosticBudget)
 	defer t.Stop()
 	select {
 	case <-done:

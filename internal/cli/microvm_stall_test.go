@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -16,15 +18,16 @@ import (
 
 // stalledReturn bounds how long a run whose reader stalled takes to return
 // once its command ended: the last write's and the warnings' waits, then the
-// final error's, with room for -race.
-const stalledReturn = 2 * time.Second
+// final error's diagnosticBudget, with room for -race.
+const stalledReturn = 5 * time.Second
 
 // stuckWriter is a reader that stopped reading: every write blocks until the
-// test ends. entered is closed by the first write.
+// test ends. entered is closed by the first write, which is kept.
 type stuckWriter struct {
 	once    sync.Once
 	entered chan struct{}
 	release chan struct{}
+	got     string
 }
 
 func newStuckWriter(t *testing.T) *stuckWriter {
@@ -34,9 +37,22 @@ func newStuckWriter(t *testing.T) *stuckWriter {
 }
 
 func (w *stuckWriter) Write(p []byte) (int, error) {
-	w.once.Do(func() { close(w.entered) })
+	w.once.Do(func() {
+		w.got = string(p)
+		close(w.entered)
+	})
 	<-w.release
 	return len(p), nil
+}
+
+// first is the first write; "" before it.
+func (w *stuckWriter) first() string {
+	select {
+	case <-w.entered:
+		return w.got
+	default:
+		return ""
+	}
 }
 
 func (w *stuckWriter) awaitWrite(t *testing.T) {
@@ -98,7 +114,8 @@ func awaitStalledRun(t *testing.T, ch <-chan result) result {
 }
 
 // A stderr that stalled during the run does not keep the exit code of a
-// --timeout kill from the caller: the final error is waited for only briefly.
+// --timeout kill from the caller: the final error is waited for
+// diagnosticBudget at most.
 func TestMicroVMExec_StalledStderrTimeoutReturns(t *testing.T) {
 	stuck := newStuckWriter(t)
 	h, rt, fc := stderrHarness(t, stuck)
@@ -179,7 +196,7 @@ func TestMicroVMExec_StalledStdoutTimeoutReturns(t *testing.T) {
 
 // One terminal stalled (XOFF): stdout and stderr are the same stuck sink.
 // The command's output stalls on it, then the cut-short warning: the final
-// error is waited for only briefly, and exit 4 arrives.
+// error is waited for diagnosticBudget at most, and exit 4 arrives.
 func TestMicroVMExec_StalledTerminalTimeoutReturns(t *testing.T) {
 	stuck := newStuckWriter(t)
 	h, _, rt, fc := clockedHarness(t)
@@ -198,8 +215,8 @@ func TestMicroVMExec_StalledTerminalTimeoutReturns(t *testing.T) {
 	}
 }
 
-// A stream that never stalled is written as before, however slow its reader:
-// the whole error line, the whole documents.
+// A slow but live reader gets the final writes in full: the whole error
+// line, the whole documents.
 func TestMicroVMExec_SlowReaderGetsTheFinalWrites(t *testing.T) {
 	// A table run whose command writes to stderr, then fails: its stderr,
 	// then one error line.
@@ -235,5 +252,62 @@ func TestMicroVMExec_SlowReaderGetsTheFinalWrites(t *testing.T) {
 	}
 	if e := decode(t, slowErr.String()); e["code"] != "TIMEOUT" {
 		t.Errorf("json: error document %v", e)
+	}
+}
+
+// A silent command, then a paused terminal: the first write the stderr
+// reader stops at is the final error itself, with the stream free before it.
+// It is waited for diagnosticBudget at most, and exit 4 arrives.
+func TestMicroVMExec_SilentCommandStalledStderrTimeoutReturns(t *testing.T) {
+	stuck := newStuckWriter(t)
+	h, _, rt, fc := clockedHarness(t)
+	clock := h.configure
+	h.configure = func(a *App) {
+		clock(a)
+		a.IO.Err = stuck
+	}
+	rt.Stream(testutil.Run(nil, nil, 0)[:1], nil) // starts, writes nothing
+	rt.Hold()
+	ch := runAsync(h, "microvm", "exec", microVMInstance, "--timeout", "2s", "--", "make")
+	fc.AwaitTimer(t, 2*time.Second)
+	awaitStart(t, rt)
+	fc.Advance(2 * time.Second)
+	waitFor(t, func() bool { return len(rt.Signals()) == 1 }, "the SIGTERM")
+	if r := awaitStalledRun(t, ch); r.code != exitcode.Timeout {
+		t.Errorf("code %d, want %d", r.code, exitcode.Timeout)
+	}
+	if got := stuck.first(); !strings.HasPrefix(got, "Error: the command ran past --timeout 2s") {
+		t.Errorf("the reader stopped at %q, want the final error", got)
+	}
+}
+
+// A stderr paused before the run: the connect's warning, a refused lifetime,
+// is waited for diagnosticBudget at most, the command runs and its exit code
+// arrives.
+func TestMicroVMExec_StalledStderrAtConnectReturns(t *testing.T) {
+	stuck := newStuckWriter(t)
+	h, _, rt := microVMHarness(t)
+	h.configure = func(a *App) { a.IO.Err = stuck }
+	rt.OnConnect(func(w http.ResponseWriter, r *http.Request) {
+		if body, _ := io.ReadAll(r.Body); len(body) > 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":400,"message":"timeout too long"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sandboxID": testutil.MicroVMID, "templateID": "base", "clientID": "00000000", "envdVersion": "0.2.0",
+			"envdAccessToken": testutil.MicroVMAccessToken, "domain": testutil.MicroVMDomain,
+		})
+	})
+	rt.Stream(testutil.Run([]byte("done"), nil, 0), nil)
+	ch := runAsync(h, "microvm", "exec", microVMInstance, "--", "make")
+	r := awaitStalledRun(t, ch)
+	if r.code != exitcode.OK || r.out != "done" {
+		t.Errorf("code %d, stdout %q", r.code, r.out)
+	}
+	if got := stuck.first(); !strings.HasPrefix(got, "Warning: the runtime refused a microVM lifetime") {
+		t.Errorf("the reader stopped at %q, want the connect's warning", got)
 	}
 }
