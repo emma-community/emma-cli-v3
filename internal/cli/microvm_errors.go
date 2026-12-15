@@ -17,9 +17,12 @@ import (
 )
 
 const (
-	msgAPIKeyRefused   = "the microVM API refused the API key"                         //nolint:gosec // an error message, not a credential
-	msgTokenRefused    = "the microVM agent refused the access token the API returned" //nolint:gosec // an error message, not a credential
-	msgNotStarted      = "the runtime reports that nothing was started in the microVM; verify before re-running a command that is not idempotent"
+	msgAPIKeyRefused = "the microVM API refused the API key"                         //nolint:gosec // an error message, not a credential
+	msgTokenRefused  = "the microVM agent refused the access token the API returned" //nolint:gosec // an error message, not a credential
+	msgNotStarted    = "the runtime reports that nothing was started in the microVM; verify before re-running a command that is not idempotent"
+	// What the runtime's 400 and 409 on a connect usually mean; added after its own message.
+	hintLimit          = "the microVM may have reached its maximum lifetime (its own or the team's limit)"
+	hintNotRunning     = "the microVM is not running"
 	msgConnectNoAnswer = "the runtime did not answer the connect (it may have resumed the microVM); no command was started, so running it again is safe"
 )
 
@@ -63,6 +66,12 @@ func microVMError(ctx context.Context, err error) error {
 		msg := apiErr.Message
 		if msg == "" {
 			msg = http.StatusText(apiErr.StatusCode)
+		}
+		switch apiErr.StatusCode {
+		case http.StatusBadRequest:
+			msg += "; " + hintLimit
+		case http.StatusConflict:
+			msg += "; " + hintNotRunning
 		}
 		return &emma.APIError{StatusCode: apiErr.StatusCode, Code: code,
 			Message: "microVM runtime: " + msg, Method: http.MethodPost, Path: "/v2/sandboxes/{id}/connect"}

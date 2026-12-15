@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -51,7 +50,9 @@ not passed.
 
 The exit code is 0 when the command exited 0, 7 (COMMAND_FAILED,
 details.exitCode) when it exited non-zero or by a signal. -o json prints
-{instanceId, sandboxId, exitCode, stdout, stderr} once the command ended.
+{instanceId, sandboxId, exitCode, stdout, stderr} once the command ended; a
+document holds at most 16 MiB of stdout and 16 MiB of stderr, and says
+"truncated": true when it dropped the rest.
 Needs READ on the instance and the microVM settings (emma microvm --help).`,
 		Example: `  emma microvm exec 5b9c… -- echo ok
   emma microvm exec 5b9c… -o json -- sh -c 'uname -a; ls /'`,
@@ -121,7 +122,14 @@ type execResult struct {
 	ExitCode   int    `json:"exitCode" yaml:"exitCode"`
 	Stdout     string `json:"stdout" yaml:"stdout"`
 	Stderr     string `json:"stderr" yaml:"stderr"`
+	// Truncated is set when stdout or stderr went past execOutputCap and the
+	// rest was dropped; it is left out of a whole document.
+	Truncated bool `json:"truncated,omitempty" yaml:"truncated,omitempty"`
 }
+
+// execOutputCap is how much of each of stdout and stderr a json or yaml
+// document keeps. A table or name run streams to the terminal and has no cap.
+const execOutputCap = 16 << 20
 
 func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, microVMID, cmd string, args []string) error {
 	sc := &microvm.Client{Domain: s.MicroVMDomain, APIKey: s.MicroVMAPIKey, HTTP: a.HTTPClient}
@@ -131,8 +139,8 @@ func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, mi
 	}
 	// A person reads the output as it comes; a document needs all of it.
 	stream := a.format == output.Table || a.format == output.Name
-	var stdout, stderr bytes.Buffer
-	outW, errW := io.Writer(&stdout), io.Writer(&stderr)
+	stdout, stderr := newCappedBuffer(execOutputCap), newCappedBuffer(execOutputCap)
+	outW, errW := io.Writer(stdout), io.Writer(stderr)
 	if stream {
 		outW, errW = a.IO.Out, a.IO.Err
 	}
@@ -143,7 +151,8 @@ func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, mi
 	if !stream {
 		if err := a.render(output.View{Data: execResult{
 			InstanceID: in.ProductInstanceId.String(), MicroVMID: microVMID, ExitCode: res.ExitCode,
-			Stdout: stdout.String(), Stderr: stderr.String(),
+			Stdout: string(stdout.Bytes()), Stderr: string(stderr.Bytes()),
+			Truncated: stdout.Truncated() || stderr.Truncated(),
 		}}); err != nil {
 			return err
 		}
