@@ -1,10 +1,14 @@
 package cli
 
-import "bytes"
+import (
+	"bytes"
+	"unicode/utf8"
+)
 
 // cappedBuffer keeps the first limit bytes written to it and drops the rest
 // without an error, so the writer (a command's output stream) is never
-// stopped. It is not safe for concurrent use: one stream writes to one buffer.
+// stopped. A cut inside a UTF-8 character backs off to its start, so the
+// document does not end in a broken character. It is not safe for concurrent use: one stream writes to one buffer.
 type cappedBuffer struct {
 	buf       bytes.Buffer
 	limit     int64
@@ -13,16 +17,36 @@ type cappedBuffer struct {
 
 func newCappedBuffer(limit int64) *cappedBuffer { return &cappedBuffer{limit: limit} }
 
-// Write keeps what fits and always reports all of p as written.
+// Write keeps what fits and always reports all of p as written. Nothing is
+// kept after a cut.
 func (b *cappedBuffer) Write(p []byte) (int, error) {
 	n := len(p)
-	room := b.limit - int64(b.buf.Len())
-	if room < int64(len(p)) {
-		b.truncated = true
-		p = p[:max(room, 0)]
+	if b.truncated {
+		return n, nil
 	}
-	b.buf.Write(p)
+	room := b.limit - int64(b.buf.Len())
+	if room >= int64(len(p)) {
+		b.buf.Write(p)
+		return n, nil
+	}
+	b.truncated = true
+	b.buf.Write(p[:max(room, 0)])
+	b.buf.Truncate(runeStart(b.buf.Bytes()))
 	return n, nil
+}
+
+// runeStart is the length of p without a UTF-8 character cut at its end: the
+// start of that character, or len(p). Bytes that are not UTF-8 count as whole.
+func runeStart(p []byte) int {
+	for i := len(p) - 1; i >= 0 && i >= len(p)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(p[i]) {
+			if utf8.FullRune(p[i:]) {
+				return len(p)
+			}
+			return i
+		}
+	}
+	return len(p)
 }
 
 // Bytes returns what was kept.
