@@ -367,9 +367,9 @@ func (r *run) take(ctx context.Context, it item) (res *Result, done bool, err er
 // is still busy, which the run reads only during a kill, is dropped with
 // all the output after it.
 func (r *run) output(d *process.ProcessEvent_DataEvent) (*Result, bool, error) {
-	if r.writing {
+	if r.writing && r.writeErr == nil {
 		// Only during a kill: the reader gets writeSettle to take the last
-		// write before it is given up on.
+		// write before it is given up on, once.
 		if res, done, err := r.settle(); done {
 			return res, done, err
 		}

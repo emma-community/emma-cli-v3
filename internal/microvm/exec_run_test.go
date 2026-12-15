@@ -92,3 +92,25 @@ func TestRun_ABusyReaderIsNotSilence(t *testing.T) {
 		t.Fatal("the silence is not counted again after the write")
 	}
 }
+
+// A reader given up on during a kill is not waited for again: the output
+// after the cut is dropped at once, so the end of the command still comes
+// within the kill's own waits.
+func TestRun_AReaderGivenUpOnIsNotWaitedForAgain(t *testing.T) {
+	c := &Client{}
+	r := &run{
+		c: c, lease: newLeaseKeeper(c, "vm", time.Hour, time.Now()),
+		items: make(chan item), written: make(chan error, 1), quit: make(chan struct{}), cancel: func() {},
+		kill: &kill{reason: KilledByTimeout}, writing: true, writeErr: errBehind,
+	}
+	defer r.close()
+	began := time.Now()
+	for range 5 {
+		if _, done, err := r.output(dataItem("more").ev.GetData()); done || err != nil {
+			t.Fatalf("done %v, err %v", done, err)
+		}
+	}
+	if took := time.Since(began); took >= writeSettle {
+		t.Fatalf("dropping 5 outputs took %s: the stalled reader was waited for again", took)
+	}
+}
