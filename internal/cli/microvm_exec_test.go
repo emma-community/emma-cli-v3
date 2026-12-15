@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -285,6 +286,48 @@ func TestMicroVMExec_WriteErrorKills(t *testing.T) {
 	r := awaitRun(t, runAsync(h, "microvm", "exec", microVMInstance, "-o", "name", "--", "make"))
 	if r.code != exitcode.Unknown {
 		t.Errorf("-o name: code %d, stderr %q", r.code, r.err)
+	}
+}
+
+// cutWriter writes until cut, then fails with err.
+type cutWriter struct {
+	err    error
+	writes *atomic.Int32
+	cut    *atomic.Bool
+}
+
+func (w cutWriter) Write(p []byte) (int, error) {
+	w.writes.Add(1)
+	if w.cut.Load() {
+		return 0, w.err
+	}
+	return len(p), nil
+}
+
+// A write error while a --timeout kill runs keeps exit 4, and stderr says
+// the output was cut short.
+func TestMicroVMExec_WriteErrorDuringATimeout(t *testing.T) {
+	h, _, rt, fc := clockedHarness(t)
+	var writes atomic.Int32
+	var cut atomic.Bool
+	clock := h.configure
+	h.configure = func(a *App) {
+		clock(a)
+		a.IO.Out = cutWriter{syscall.ENOSPC, &writes, &cut}
+	}
+	rt.Ignore(process.Signal_SIGNAL_SIGTERM)
+	ch := runAsync(h, "microvm", "exec", microVMInstance, "--timeout", "2s", "--", "make")
+	fc.AwaitTimer(t, 2*time.Second)
+	waitFor(t, func() bool { return writes.Load() == 1 }, "the first output")
+	cut.Store(true)
+	fc.Advance(2 * time.Second)
+	waitFor(t, func() bool { return len(rt.Signals()) == 1 }, "the SIGTERM")
+	rt.Push(testutil.Run([]byte("cleaning up"), nil, 0)[1])
+	waitFor(t, func() bool { return writes.Load() == 2 }, "the failed write")
+	rt.Push(&process.ProcessEvent{Event: &process.ProcessEvent_End{End: &process.ProcessEvent_EndEvent{ExitCode: 143, Exited: true, Status: "exit status 143"}}})
+	r := awaitRun(t, ch)
+	if r.code != exitcode.Timeout || !strings.Contains(r.err, "Warning: could not write the command's output (no space left on device); the output is cut short") {
+		t.Errorf("code %d, stderr %q", r.code, r.err)
 	}
 }
 

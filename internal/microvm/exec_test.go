@@ -228,6 +228,50 @@ func TestConnect_LeaseRefusedRetriesWithoutBody(t *testing.T) {
 	}
 }
 
+// A lifetime the runtime refused at the connect leaves the runtime's default,
+// 300 s: the refreshes ask for it, from half of it after the connect, and
+// are retried until it runs out.
+func TestExec_RefusedConnectLifetimeKeepsTheDefault(t *testing.T) {
+	h := newExecHarness(t)
+	h.rt.OnConnect(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength > 0 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":400,"message":"timeout out of range"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"sandboxID":"` + testutil.MicroVMID + `","envdAccessToken":"` + testutil.MicroVMAccessToken + `"}`))
+	})
+	h.rt.OnRefresh(status(http.StatusInternalServerError))
+	vm, err := h.c.Connect(context.Background(), testutil.MicroVMID, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.hold()
+	r := h.startOn(context.Background(), vm, microvm.ExecOptions{Lease: time.Hour})
+	h.fc.AwaitTimer(t, 150*time.Second)
+	h.fc.Advance(150 * time.Second)
+	// Retried every 15 s until 300 s after the connect, then at the cadence.
+	for range 10 {
+		h.fc.AwaitTimer(t, 15*time.Second)
+		h.fc.Advance(15 * time.Second)
+	}
+	h.fc.AwaitTimer(t, 150*time.Second)
+	h.rt.Push(end(0, true, "exit status 0"))
+	if _, err := r.wait(t, h); err != nil {
+		t.Fatal(err)
+	}
+	got := h.rt.Refreshes()
+	if len(got) != 11 {
+		t.Fatalf("%d refreshes, want 11 (at 150 s, then every 15 s to 300 s)", len(got))
+	}
+	for _, rf := range got {
+		if rf.Duration != 300 {
+			t.Errorf("refresh asked for %d s, want the default 300 s", rf.Duration)
+		}
+	}
+}
+
 // While the command runs, the CLI extends the lease every half lease, from
 // the first event on, with the API key; it stops at the end.
 func TestExec_RefreshesWhileRunning(t *testing.T) {
@@ -503,6 +547,89 @@ func TestExec_SIGTERMIgnoredThenSIGKILL(t *testing.T) {
 	}
 	if got := h.rt.Signals(); len(got) != 2 || got[0].Signal != process.Signal_SIGNAL_SIGTERM || got[1].Signal != process.Signal_SIGNAL_SIGKILL {
 		t.Errorf("signals %v", got)
+	}
+}
+
+// An end that comes while the SIGKILL call still runs wins over the confirm
+// timer that fired meanwhile: the command was killed, not left running.
+func TestExec_EndDuringASlowSIGKILLWins(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM, process.Signal_SIGNAL_SIGKILL)
+	h.rt.OnSignal(func(_ context.Context, sig process.Signal) {
+		if sig != process.Signal_SIGNAL_SIGKILL {
+			return
+		}
+		h.rt.Push(end(-1, false, "signal: killed"))
+		// The end waits on the run loop, which is still in the SIGKILL call,
+		// when the confirm timer fires.
+		time.Sleep(50 * time.Millisecond)
+		h.fc.Advance(microvm.KillConfirm)
+	})
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.fc.AwaitTimer(t, time.Second)
+	h.fc.Advance(time.Second)
+	h.fc.AwaitTimer(t, microvm.KillGrace)
+	h.fc.Advance(microvm.KillGrace)
+	_, err := r.wait(t, h)
+	var killed *microvm.KilledError
+	if !errors.As(err, &killed) || killed.Reason != microvm.KilledByTimeout || killed.Result.Status != "signal: killed" {
+		t.Fatalf("%T %v", err, err)
+	}
+}
+
+// An end that comes while the SIGTERM call still runs wins over the grace
+// timer that fired meanwhile: no SIGKILL follows.
+func TestExec_EndDuringASlowSIGTERMWins(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM)
+	h.rt.OnSignal(func(_ context.Context, sig process.Signal) {
+		if sig != process.Signal_SIGNAL_SIGTERM {
+			return
+		}
+		h.rt.Push(end(143, true, "exit status 143"))
+		time.Sleep(50 * time.Millisecond)
+		h.fc.Advance(microvm.KillGrace)
+	})
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.fc.AwaitTimer(t, time.Second)
+	h.fc.Advance(time.Second)
+	_, err := r.wait(t, h)
+	var killed *microvm.KilledError
+	if !errors.As(err, &killed) || killed.Result.ExitCode != 143 {
+		t.Fatalf("%T %v", err, err)
+	}
+	if got := h.rt.Signals(); len(got) != 1 {
+		t.Errorf("signals %v, want only the SIGTERM", got)
+	}
+}
+
+// A write error while a timeout kill runs keeps the kill's outcome, and is
+// warned about: the output is cut short.
+func TestExec_WriteErrorDuringAKill(t *testing.T) {
+	h := newExecHarness(t)
+	var calls atomic.Int32
+	h.out = failingWriter{syscall.ENOSPC, &calls}
+	h.hold()
+	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM)
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.fc.AwaitTimer(t, time.Second)
+	h.fc.Advance(time.Second)
+	eventually(t, func() bool { return len(h.rt.Signals()) == 1 }, "the SIGTERM")
+	h.rt.Push(testutil.Run([]byte("cleaning up"), nil, 0)[1])
+	eventually(t, func() bool { return len(h.warnings()) == 1 }, "the write warning")
+	h.rt.Push(end(143, true, "exit status 143"))
+	_, err := r.wait(t, h)
+	var killed *microvm.KilledError
+	if !errors.As(err, &killed) || killed.Reason != microvm.KilledByTimeout || errors.As(err, new(*microvm.OutputError)) {
+		t.Fatalf("%T %v", err, err)
+	}
+	if w := h.warnings()[0]; !strings.Contains(w, "could not write the command's output") || !strings.Contains(w, syscall.ENOSPC.Error()) || !strings.Contains(w, "cut short") {
+		t.Errorf("warning %q", w)
+	}
+	if got := h.rt.Signals(); len(got) != 1 {
+		t.Errorf("signals %v, want only the SIGTERM", got)
 	}
 }
 

@@ -2,6 +2,7 @@ package microvm
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -78,6 +79,31 @@ func TestLease_RefreshWithoutAnswer(t *testing.T) {
 	}
 	if len(*warns) != 1 || !strings.Contains((*warns)[0], "no answer within 10ms") || k.tick != nil {
 		t.Errorf("warnings %q, tick %v", *warns, k.tick)
+	}
+}
+
+// A refresh whose answer is already there when its give-up fires keeps that
+// answer: a 409 is a paused microVM, not a refresh without an answer.
+func TestLease_AnswerBeforeTheGiveUpWins(t *testing.T) {
+	k, warns := keeper(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(`{"message":"paused"}`)), Request: r}, nil
+	})
+	defer k.stop()
+	k.retry = 10 * time.Millisecond
+	k.refresh()
+	for len(k.results) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	<-k.due()
+	k.fire()
+	if err := k.answered(<-k.results); err != nil {
+		t.Fatal(err)
+	}
+	if !k.notRunningVM() || k.notRunning != 1 {
+		t.Errorf("failure %v, %d not running in a row, want the 409", k.failure, k.notRunning)
+	}
+	if len(*warns) != 1 || !strings.Contains((*warns)[0], "409") || strings.Contains((*warns)[0], "no answer") {
+		t.Errorf("warnings %q", *warns)
 	}
 }
 
