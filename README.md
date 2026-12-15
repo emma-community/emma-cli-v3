@@ -298,8 +298,9 @@ command may still be running. Only the command is signalled: child processes it 
 may still run. When its end is not seen 2 s after SIGKILL the exit is 5: the
 command may still be running. When the CLI cannot write the command's output
 (a full disk, say) it terminates the command the same way and exits 5
-`OUTCOME_UNKNOWN` with the write error; a closed pipe (`| head`) ends the CLI
-by SIGPIPE as for any program.
+`OUTCOME_UNKNOWN` with the write error. A closed pipe (`| head`) ends the CLI
+by SIGPIPE as for any program, and then no signal is sent: the command in the
+microVM runs on.
 
 ### Presets
 
@@ -510,8 +511,8 @@ error code or the CLI's (`USAGE`, `AUTH`, `TIMEOUT`, `OUTCOME_UNKNOWN`,
 | 5 | OUTCOME_UNKNOWN | outcome unknown: an order may or may not have been placed (the error carries the idempotency key; replay with `--idempotency-key`), or the API gave no usable answer (5xx, 429, network, an unreadable body; `NO_USABLE_ANSWER` when nothing was written: retrying is safe; `emma microvm exec` also exits `NO_USABLE_ANSWER` when its connect got no answer or the microVM agent says nothing was started, which is not a claim that a retry is safe: see "Run a command in a microVM" in AGENTS.md); a failed `plan delete` or `preset delete` is `OUTCOME_UNKNOWN` with the id: check with `plan get` or `preset get`, and delete again (404 when it is done) |
 | 6 | AUTH | authentication or permission: no or wrong credentials, HTTP 401/403 |
 | 7 | COMMAND_FAILED | `emma microvm exec`: the command ran and exited non-zero or by a signal (`details.exitCode`, `details.status`) |
-| 130 | INTERRUPTED | Ctrl-C (SIGINT) before anything was written: nothing was ordered (`INTERRUPTED`); `emma microvm exec`: the command was terminated in the microVM (`details.killed`) |
-| 143 | INTERRUPTED | SIGTERM before anything was written: nothing was ordered (`INTERRUPTED`); `emma microvm exec`: the command was terminated in the microVM (`details.killed`) |
+| 130 | INTERRUPTED | Ctrl-C (SIGINT) before anything was written: nothing was ordered (`INTERRUPTED`); `emma microvm exec`: the command was terminated in the microVM (`details.killed`); a second Ctrl-C or SIGTERM while it is being terminated ends the CLI at once, with no document and no `details.killed`: the command may still run |
+| 143 | INTERRUPTED | SIGTERM before anything was written: nothing was ordered (`INTERRUPTED`); `emma microvm exec`: the command was terminated in the microVM (`details.killed`); a second Ctrl-C or SIGTERM while it is being terminated ends the CLI at once, with no document and no `details.killed`: the command may still run |
 
 The mapping from SDK errors lives in [`internal/exitcode`](internal/exitcode/exitcode.go).
 A plan that was saved but cannot be ordered exits 2 with code

@@ -39,7 +39,9 @@ Behaviour changes:
   exits 130 or 143 `INTERRUPTED` with `details.killed` true; before, the
   CLI only stopped reading and the command ran on. When the command's end is
   not seen the exit is 5: it may still be running. Child processes it started
-  may still run.
+  may still run. A second Ctrl-C or SIGTERM while the command is being
+  terminated ends the CLI at once: no document, no `details.killed`, and
+  the command may still be running.
 - `emma microvm exec`: a connect that got no answer exits 5
   `NO_USABLE_ANSWER` without saying a rerun is safe: the runtime may have
   resumed the microVM.
@@ -57,9 +59,8 @@ Behaviour changes:
 - `emma microvm exec`: when the CLI cannot write the command's output (other
   than a closed pipe) it terminates the command and exits 5
   `OUTCOME_UNKNOWN` naming the write error; before, it exited 1 and the
-  command ran on. A second Ctrl-C or SIGTERM while the command is being
-  terminated ends the CLI at once: no document, no `details.killed`, and
-  the command may still be running.
+  command ran on. A closed pipe still ends the CLI by SIGPIPE, with no signal
+  to the command.
 - `emma microvm exec --timeout D` is new: it terminates the command after D
   (SIGTERM, then SIGKILL 5 s later) and exits 4 `TIMEOUT` with
   `details.killed` and `details.status`; the document keeps the output.

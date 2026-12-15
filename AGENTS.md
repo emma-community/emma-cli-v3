@@ -17,7 +17,7 @@ Rules for scripts and AI agents that run the `emma` CLI.
   | 5 | OUTCOME_UNKNOWN | outcome unknown, or no usable answer: see "Exit 5" below before acting again |
   | 6 | AUTH | credentials or permission: stop and tell the user; retrying will not help |
   | 7 | COMMAND_FAILED | `emma microvm exec`: the command ran in the microVM and exited non-zero (`details.exitCode`); the CLI and the microVM are fine |
-  | 130 | INTERRUPTED | interrupted by SIGINT before anything was written (`INTERRUPTED`, "nothing was ordered"): nothing to clean up; run it again if still wanted. `emma microvm exec` (`details.killed`): the command was terminated in the microVM; check its effect before running it again |
+  | 130 | INTERRUPTED | interrupted by SIGINT before anything was written (`INTERRUPTED`, "nothing was ordered"): nothing to clean up; run it again if still wanted. `emma microvm exec` (`details.killed`): the command was terminated in the microVM; check its effect before running it again. A second Ctrl-C or SIGTERM while it is being terminated ends the CLI at once, with no document and no `details.killed`: the command may still run |
   | 143 | INTERRUPTED | the same for SIGTERM |
 
 - On failure, stderr under `-o json` is one document:
