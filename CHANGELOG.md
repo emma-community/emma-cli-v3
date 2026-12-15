@@ -49,6 +49,17 @@ Behaviour changes:
   stops the command; it is a warning on stderr, or `"warnings"` in the
   `-o json`/`-o yaml` document. A stream that breaks after a refused
   extension says the microVM may have paused.
+- `emma microvm exec`: a refused lifetime extension is tried again every
+  eighth of the lifetime (at most every 15 s) while the last one granted
+  lasts, then at the half-lifetime cadence; the first extension is counted
+  from the connect. When the run fails under `-o json`/`-o yaml`, the
+  warnings are in `details.warnings` of the error document.
+- `emma microvm exec`: when the CLI cannot write the command's output (other
+  than a closed pipe) it terminates the command and exits 5
+  `OUTCOME_UNKNOWN` naming the write error; before, it exited 1 and the
+  command ran on. A second Ctrl-C or SIGTERM while the command is being
+  terminated ends the CLI at once: no document, no `details.killed`, and
+  the command may still be running.
 - `emma microvm exec --timeout D` is new: it terminates the command after D
   (SIGTERM, then SIGKILL 5 s later) and exits 4 `TIMEOUT` with
   `details.killed` and `details.status`; the document keeps the output.
@@ -59,7 +70,7 @@ Behaviour changes:
 Other changes:
 
 - `emma microvm exec ID -- CMD [ARGS...]` runs a command in a microVM (the
-  product `microVM`) and streams its output; `-o json` prints
+  product `micro-vm`) and streams its output; `-o json` prints
   `{instanceId, sandboxId, exitCode, stdout, stderr}`. It needs the config
   keys `microvm-domain` and `microvm-api-key` (`config set microvm-api-key -`
   reads the key from stdin) or `EMMA_MICROVM_DOMAIN` and `EMMA_MICROVM_API_KEY`.

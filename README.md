@@ -282,17 +282,24 @@ commands: microVMs are created and deleted by order only.
 
 While the command runs the CLI extends the microVM's lifetime (its
 `timeoutSeconds`, 5 minutes when unset) every half lifetime, so a long
-command is not paused under it. When the runtime refuses an extension the
-command keeps running and the CLI warns once per cause ("Warning: ..." on
-stderr; under `-o json`/`-o yaml` in the document's `warnings`); the
-runtime may then pause the microVM, which breaks the stream: exit 5
-`OUTCOME_UNKNOWN`, and the message says so. `--timeout D` ends the command
+command is not paused under it; a failed extension is tried again every
+eighth of the lifetime (at most every 15 s) while the last one granted lasts.
+When the runtime refuses an extension the command keeps running and the CLI
+warns once per cause ("Warning: ..." on stderr; under `-o json`/`-o yaml` in
+the document's `warnings`, or in `details.warnings` of the error document
+when the run fails); the runtime may then pause the microVM, which breaks the
+stream: exit 5 `OUTCOME_UNKNOWN`, and the message says so. `--timeout D` ends the command
 after D: SIGTERM, then SIGKILL 5 s later; exit 4 `TIMEOUT` with
 `details.killed` true and the output it wrote. Ctrl-C or SIGTERM to the CLI
 terminates the command the same way: exit 130 or 143 `INTERRUPTED` with
-`details.killed`. Only the command is signalled: child processes it started
-may still run. When its end is not seen after SIGKILL the exit is 5: the
-command may still be running.
+`details.killed`. A second Ctrl-C or SIGTERM while the command is being
+terminated ends the CLI at once: no document, no `details.killed`, and the
+command may still be running. Only the command is signalled: child processes it started
+may still run. When its end is not seen 2 s after SIGKILL the exit is 5: the
+command may still be running. When the CLI cannot write the command's output
+(a full disk, say) it terminates the command the same way and exits 5
+`OUTCOME_UNKNOWN` with the write error; a closed pipe (`| head`) ends the CLI
+by SIGPIPE as for any program.
 
 ### Presets
 

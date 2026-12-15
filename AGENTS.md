@@ -249,16 +249,21 @@ emma microvm exec "$id" -o json -- sh -c 'python3 --version'
 #      (SIGTERM, SIGKILL 5 s later); details.killed, details.status; the
 #      document on stdout keeps its output. Child processes may still run.
 #   130/143 INTERRUPTED, details.killed: Ctrl-C/SIGTERM terminated the
-#      command in the microVM the same way.
+#      command in the microVM the same way. A second Ctrl-C/SIGTERM during
+#      that ends the CLI at once (shell status 130/143): no document, no
+#      details.killed, and the command may still be running: check it.
 #   5 OUTCOME_UNKNOWN "may still be running": a kill was sent but its end
 #      was not seen; or the microVM paused (the message names the refused
 #      lifetime extension). Check before running it again.
+#   5 OUTCOME_UNKNOWN "could not write the command's output": the CLI's
+#      stdout or stderr failed (a full disk); the command was terminated.
 #   5 NO_USABLE_ANSWER: the connect got no usable answer, or the agent says
 #      nothing was started; a retry is not promised safe (the connect may
 #      have resumed the microVM): verify first when the command is not
 #      idempotent.
-#   stdout .warnings: the runtime refused to extend the microVM's lifetime;
-#      the command ran on, but the microVM may pause under a long command.
+#   stdout .warnings (stderr .details.warnings on an error): the runtime
+#      refused to extend the microVM's lifetime; the command ran on, but the
+#      microVM may pause under a long command.
 #   stdout .truncated true: stdout or stderr went past 16 MiB and the rest
 #      was dropped; send big output to a file in the microVM and read it in parts.
 emma instance delete "$id" --yes --wait -o json   # delete by order, as any instance
