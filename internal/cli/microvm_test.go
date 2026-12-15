@@ -342,8 +342,9 @@ func TestMicroVMExec_ConnectRefusalHints(t *testing.T) {
 		{"not running", 409, `{"code":409,"message":"sandbox is not running"}`, "CONFLICT",
 			[]string{"sandbox is not running", "the microVM is not running"}, "maximum lifetime"},
 		{"not running without a message", 409, ``, "CONFLICT", []string{"Conflict", "the microVM is not running"}, "maximum lifetime"},
-		{"not found has no hint", 404, `{"code":404,"message":"microVM not found"}`, "NOT_FOUND",
-			[]string{"microVM not found"}, "maximum lifetime"},
+		{"not found is a killed microVM", 404, `{"code":404,"message":"microVM not found"}`, "NOT_FOUND",
+			[]string{"microVM not found", "the microVM is killed: it was deleted or its time ran out"}, "maximum lifetime"},
+		{"killed without a message", 404, ``, "NOT_FOUND", []string{"Not Found", "the microVM is killed"}, "not running"},
 	} {
 		h, _, rt := microVMHarness(t)
 		rt.OnConnect(testutil.Reply(tc.status, tc.body))
