@@ -256,7 +256,11 @@ emma microvm exec "$id" -o json -- sh -c 'python3 --version'
 #      was not seen; or the microVM paused (the message names the refused
 #      lifetime extension). Check before running it again.
 #   5 OUTCOME_UNKNOWN "could not write the command's output": the CLI's
-#      stdout or stderr failed (a full disk); the command was terminated.
+#      stdout or stderr failed (a full disk) and the CLI terminated the
+#      command; the command may still be running or may have ended: check
+#      before running it again. A write that fails while --timeout or
+#      Ctrl-C already terminates the command keeps exit 4/130/143 and warns
+#      that the output is cut short.
 #   5 NO_USABLE_ANSWER: the connect got no usable answer, or the agent says
 #      nothing was started; a retry is not promised safe (the connect may
 #      have resumed the microVM): verify first when the command is not

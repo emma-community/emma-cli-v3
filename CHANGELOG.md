@@ -51,16 +51,20 @@ Behaviour changes:
   stops the command; it is a warning on stderr, or `"warnings"` in the
   `-o json`/`-o yaml` document. A stream that breaks after a refused
   extension says the microVM may have paused.
-- `emma microvm exec`: a refused lifetime extension is tried again every
-  eighth of the lifetime (at most every 15 s) while the last one granted
-  lasts, then at the half-lifetime cadence; the first extension is counted
+- `emma microvm exec`: a refused lifetime extension is tried again an
+  eighth of the lifetime later, never more than 15 s later, while the last
+  one granted lasts, then at the half-lifetime cadence; the first extension is counted
   from the connect. When the run fails under `-o json`/`-o yaml`, the
-  warnings are in `details.warnings` of the error document.
+  warnings are in `details.warnings` of the error document. When the
+  runtime refuses the lifetime asked for on connect, the CLI extends the
+  microVM by the runtime's default, 5 minutes.
 - `emma microvm exec`: when the CLI cannot write the command's output (other
   than a closed pipe) it terminates the command and exits 5
   `OUTCOME_UNKNOWN` naming the write error; before, it exited 1 and the
-  command ran on. A closed pipe still ends the CLI by SIGPIPE, with no signal
-  to the command.
+  command ran on. A write that fails while the command is already being
+  terminated (`--timeout`, Ctrl-C) keeps that exit (4, 130, 143) and warns
+  that the output is cut short. A closed pipe still ends the CLI by SIGPIPE,
+  with no signal to the command.
 - `emma microvm exec --timeout D` is new: it terminates the command after D
   (SIGTERM, then SIGKILL 5 s later) and exits 4 `TIMEOUT` with
   `details.killed` and `details.status`; the document keeps the output.
