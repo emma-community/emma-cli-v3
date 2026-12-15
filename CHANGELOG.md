@@ -32,6 +32,25 @@ Behaviour changes:
   absent otherwise). A connect refused with HTTP 400 or 409 adds what it usually
   means (the microVM's lifetime limit, the microVM is not running) after the
   runtime's message.
+- `emma microvm exec`: Ctrl-C or SIGTERM while the command runs now
+  terminates the command in the microVM (SIGTERM, SIGKILL 5 s later) and
+  exits 130 or 143 `INTERRUPTED` with `details.killed` true; before, the
+  CLI only stopped reading and the command ran on. When the command's end is
+  not seen the exit is 5: it may still be running. Child processes it started
+  may still run.
+- `emma microvm exec`: a connect that got no answer exits 5
+  `NO_USABLE_ANSWER` without saying a rerun is safe: the runtime may have
+  resumed the microVM.
+- `emma microvm exec` keeps the microVM alive while the command runs: it
+  extends the microVM's lifetime every half lifetime (`timeoutSeconds`,
+  5 minutes when unset) and asks for it on connect. A refused extension never
+  stops the command; it is a warning on stderr, or `"warnings"` in the
+  `-o json`/`-o yaml` document. A stream that breaks after a refused
+  extension says the microVM may have paused.
+- `emma microvm exec --timeout D` is new: it terminates the command after D
+  (SIGTERM, then SIGKILL 5 s later) and exits 4 `TIMEOUT` with
+  `details.killed` and `details.status`; the document keeps the output.
+  There is no default limit.
 - Exit code 7 `COMMAND_FAILED` is new: `emma microvm exec` exits with it when
   the command it ran exited non-zero or by a signal.
 

@@ -58,6 +58,14 @@ details.exitCode) when it exited non-zero or by a signal. -o json prints
 {instanceId, sandboxId, exitCode, stdout, stderr} once the command ended; a
 document holds at most 16 MiB of stdout and 16 MiB of stderr, and says
 "truncated": true when it dropped the rest.
+
+The CLI keeps the microVM alive while the command runs. A refused extension
+of its lifetime is a warning (stderr; "warnings" in a -o json document), not
+an error. --timeout D terminates the command after D (SIGTERM, then SIGKILL
+5 s later): exit 4 (TIMEOUT, details.killed). Ctrl-C or SIGTERM terminates
+it the same way: exit 130 or 143 (INTERRUPTED, details.killed). Child
+processes of the command may still run. When the command's end is not seen
+after SIGKILL, the exit is 5: it may still be running.
 Needs READ on the instance and the microVM settings (emma microvm --help).`,
 		Example: `  emma microvm exec 5b9c… -- echo ok
   emma microvm exec 5b9c… -o json -- sh -c 'uname -a; ls /'`,

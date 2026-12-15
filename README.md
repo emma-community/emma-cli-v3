@@ -258,7 +258,8 @@ runs a command in one:
 emma config set microvm-domain microvm.example.com
 printf '%s\n' "$KEY" | emma config set microvm-api-key -   # your company's microVM API key
 emma microvm exec "$id" -- uname -a
-emma microvm exec "$id" -o json -- sh -c 'ls / | wc -l'   # {instanceId, sandboxId, exitCode, stdout, stderr[, truncated]}
+emma microvm exec "$id" -o json -- sh -c 'ls / | wc -l'   # {instanceId, sandboxId, exitCode, stdout, stderr[, truncated][, warnings]}
+emma microvm exec "$id" --timeout 10m -- make test       # SIGTERM after 10 minutes
 ```
 
 The command runs as given, without a shell, and stdin is not passed; a
@@ -268,8 +269,9 @@ is dropped and the document says `"truncated": true`). The command's own non-zer
 with `details.exitCode`. The instance must carry the `sandboxId` attribute
 (set when its order completes); any other instance exits 2 `NOT_A_MICROVM`.
 A refused key exits 6. A failure before the microVM runtime
-answered the connect exits 5 `NO_USABLE_ANSWER`: no command was started, so
-running it again is safe. When the runtime's agent itself answers
+answered the connect exits 5 `NO_USABLE_ANSWER`: no command was started, but
+the runtime may have resumed the microVM; check before running a command that
+is not idempotent again. When the runtime's agent itself answers
 Unavailable or DeadlineExceeded before it sent anything, the exit is also 5
 `NO_USABLE_ANSWER`, but the message says only that the runtime reports that
 nothing was started and does not say a retry is safe: verify before re-running
@@ -277,6 +279,20 @@ a command that is not idempotent. A broken stream after the command started,
 or a connection that broke or a proxy that answered 502/503 before any answer
 from the agent, exits 5 `OUTCOME_UNKNOWN` (it may have run). The key can only connect and run
 commands: microVMs are created and deleted by order only.
+
+While the command runs the CLI extends the microVM's lifetime (its
+`timeoutSeconds`, 5 minutes when unset) every half lifetime, so a long
+command is not paused under it. When the runtime refuses an extension the
+command keeps running and the CLI warns once per cause ("Warning: ..." on
+stderr; under `-o json`/`-o yaml` in the document's `warnings`); the
+runtime may then pause the microVM, which breaks the stream: exit 5
+`OUTCOME_UNKNOWN`, and the message says so. `--timeout D` ends the command
+after D: SIGTERM, then SIGKILL 5 s later; exit 4 `TIMEOUT` with
+`details.killed` true and the output it wrote. Ctrl-C or SIGTERM to the CLI
+terminates the command the same way: exit 130 or 143 `INTERRUPTED` with
+`details.killed`. Only the command is signalled: child processes it started
+may still run. When its end is not seen after SIGKILL the exit is 5: the
+command may still be running.
 
 ### Presets
 
@@ -483,12 +499,12 @@ error code or the CLI's (`USAGE`, `AUTH`, `TIMEOUT`, `OUTCOME_UNKNOWN`,
 | 1 | USAGE | usage or validation error, a prompt refused without a terminal, or a local failure (config file) |
 | 2 | API_REFUSAL | the API refused the request (4xx other than 401/403) |
 | 3 | ORDER_FAILED | an order ended `failed` or `partial_failure`, or a day-2 order completed but the instance is not in its target state |
-| 4 | TIMEOUT | an order was placed and is not finished: timeout, Ctrl-C / SIGTERM while waiting, or `accept_failed` for more than 3 minutes (`ORDER_ACCEPT_STALLED`); it may still finish, so do not order again |
-| 5 | OUTCOME_UNKNOWN | outcome unknown: an order may or may not have been placed (the error carries the idempotency key; replay with `--idempotency-key`), or the API gave no usable answer (5xx, 429, network, an unreadable body; `NO_USABLE_ANSWER` when nothing was written: retrying is safe; `emma microvm exec` can also exit `NO_USABLE_ANSWER` when the microVM agent says nothing was started, which is not a claim that a retry is safe: see "Run a command in a microVM" in AGENTS.md); a failed `plan delete` or `preset delete` is `OUTCOME_UNKNOWN` with the id: check with `plan get` or `preset get`, and delete again (404 when it is done) |
+| 4 | TIMEOUT | an order was placed and is not finished: timeout, Ctrl-C / SIGTERM while waiting, or `accept_failed` for more than 3 minutes (`ORDER_ACCEPT_STALLED`); it may still finish, so do not order again. `emma microvm exec --timeout`: the command ran past it and was terminated (`details.killed`, `details.status`) |
+| 5 | OUTCOME_UNKNOWN | outcome unknown: an order may or may not have been placed (the error carries the idempotency key; replay with `--idempotency-key`), or the API gave no usable answer (5xx, 429, network, an unreadable body; `NO_USABLE_ANSWER` when nothing was written: retrying is safe; `emma microvm exec` also exits `NO_USABLE_ANSWER` when its connect got no answer or the microVM agent says nothing was started, which is not a claim that a retry is safe: see "Run a command in a microVM" in AGENTS.md); a failed `plan delete` or `preset delete` is `OUTCOME_UNKNOWN` with the id: check with `plan get` or `preset get`, and delete again (404 when it is done) |
 | 6 | AUTH | authentication or permission: no or wrong credentials, HTTP 401/403 |
 | 7 | COMMAND_FAILED | `emma microvm exec`: the command ran and exited non-zero or by a signal (`details.exitCode`, `details.status`) |
-| 130 | INTERRUPTED | Ctrl-C (SIGINT) before anything was written: nothing was ordered (`INTERRUPTED`) |
-| 143 | INTERRUPTED | SIGTERM before anything was written: nothing was ordered (`INTERRUPTED`) |
+| 130 | INTERRUPTED | Ctrl-C (SIGINT) before anything was written: nothing was ordered (`INTERRUPTED`); `emma microvm exec`: the command was terminated in the microVM (`details.killed`) |
+| 143 | INTERRUPTED | SIGTERM before anything was written: nothing was ordered (`INTERRUPTED`); `emma microvm exec`: the command was terminated in the microVM (`details.killed`) |
 
 The mapping from SDK errors lives in [`internal/exitcode`](internal/exitcode/exitcode.go).
 A plan that was saved but cannot be ordered exits 2 with code
