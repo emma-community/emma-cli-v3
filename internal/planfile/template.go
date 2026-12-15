@@ -76,10 +76,24 @@ type Line struct {
 // Link is one link of a [Line] to another line (counterpartEphemeralId) or
 // to a running instance (counterpartProductInstanceId), named from the
 // line's side of the relationship as the platform states it.
+//
+// A configuration link (a Kubernetes cluster's node group) names no line and
+// no instance: it carries the configuration's own id
+// (counterpartConfigurationId), the configured product
+// (counterpartProductKey), its values (configuration) and the
+// relationship's own attributes (linkAttributes), as the broker's LinkRef
+// does, on the FROM side. Every field of it is left out when unset, so a
+// file without one reads and writes as before.
 type Link struct {
 	Side                         string `json:"side"`
 	CounterpartEphemeralID       string `json:"counterpartEphemeralId,omitempty"`
 	CounterpartProductInstanceID string `json:"counterpartProductInstanceId,omitempty"`
+	CounterpartConfigurationID   string `json:"counterpartConfigurationId,omitempty"`
+	CounterpartProductKey        string `json:"counterpartProductKey,omitempty"`
+	// Configuration and LinkAttributes are pointers, as in the SDK, so a
+	// Link stays comparable.
+	Configuration  *broker.LinkConfiguration `json:"configuration,omitempty"`
+	LinkAttributes *map[string]any           `json:"linkAttributes,omitempty"`
 }
 
 // lineMeta is what the commented output says about a line.
@@ -363,6 +377,9 @@ func (m lineMeta) def(key string) broker.ProductAttributeDefinition {
 
 // linkComment names what l points at.
 func (f *File) linkComment(l Link) string {
+	if l.CounterpartConfigurationID != "" {
+		return "configuration of " + l.CounterpartProductKey
+	}
 	if l.CounterpartProductInstanceID != "" {
 		for _, r := range f.reused {
 			if r.InstanceID.String() == l.CounterpartProductInstanceID {

@@ -67,6 +67,12 @@ Other changes:
   `-o json`, as every other unreadable error answer does. Before, it said
   only "undecodable api answer". The exit code is still 5
   (`NO_USABLE_ANSWER`).
+- Plan files may name a configuration (a Kubernetes cluster's node group)
+  in a line's `links`: `counterpartConfigurationId`, `counterpartProductKey`,
+  `configuration` and `linkAttributes`, on the `FROM` side, as the broker
+  takes them. `plan check`, `plan create` and `apply` send them as written
+  (they passed through untyped before; a test now holds it). A price quote of a template's lines sends a configuration link under the
+  line's `links`; every other link stays a parent.
 
 ## v0.1.0 (2026-12-07)
 
