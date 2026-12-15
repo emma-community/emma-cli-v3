@@ -309,7 +309,7 @@ func TestMicroVMExec_PausedMidRunHint(t *testing.T) {
 	ch = runAsync(h, "microvm", "exec", microVMInstance, "--", "make")
 	fc.AwaitTimer(t, fixtureCadence)
 	rt.Break(connect.NewError(connect.CodeUnavailable, errors.New("paused")))
-	if r = awaitRun(t, ch); r.code != exitcode.Unknown || !strings.Contains(r.err, "the microVM may have paused") {
+	if r = awaitRun(t, ch); r.code != exitcode.Unknown || !strings.Contains(r.err, hintMaybePaused) {
 		t.Errorf("code %d, stderr %s", r.code, r.err)
 	}
 }
