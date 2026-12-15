@@ -27,6 +27,21 @@ func TestLease_Durations(t *testing.T) {
 	}
 }
 
+// A failed refresh is retried an eighth of the lease later, at most 15 s.
+func TestLease_RefreshRetry(t *testing.T) {
+	for in, want := range map[time.Duration]time.Duration{
+		15 * time.Second:  1875 * time.Millisecond,
+		60 * time.Second:  7500 * time.Millisecond,
+		120 * time.Second: 15 * time.Second,
+		300 * time.Second: 15 * time.Second,
+		time.Hour:         15 * time.Second,
+	} {
+		if got := refreshRetry(in); got != want {
+			t.Errorf("refreshRetry(%s) = %s, want %s", in, got, want)
+		}
+	}
+}
+
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
