@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -282,6 +283,111 @@ func TestStatusCode(t *testing.T) {
 	for status, want := range map[int]string{404: "NOT_FOUND", 409: "CONFLICT", 418: "IM_A_TEAPOT", 599: "UNKNOWN"} {
 		if got := statusCode(status); got != want {
 			t.Errorf("statusCode(%d) = %q", status, got)
+		}
+	}
+}
+
+// The cap of the json and yaml documents: what a command writes past 16 MiB
+// of stdout or of stderr is dropped, and the document says so.
+const wantCap = 16 << 20
+
+func TestMicroVMExec_OutputCap(t *testing.T) {
+	big := func(n int) []byte { return bytes.Repeat([]byte("x"), n) }
+	for _, tc := range []struct {
+		name      string
+		stdout    []byte
+		stderr    []byte
+		wantOut   int
+		wantErr   int
+		truncated bool
+	}{
+		{"under the cap", big(1 << 10), nil, 1 << 10, 0, false},
+		{"exactly the cap", big(wantCap), nil, wantCap, 0, false},
+		{"stdout one byte over", big(wantCap + 1), nil, wantCap, 0, true},
+		{"stderr one byte over, stdout whole", big(5), big(wantCap + 1), 5, wantCap, true},
+		{"both exactly at the cap", big(wantCap), big(wantCap), wantCap, wantCap, false},
+	} {
+		h, _, rt := microVMHarness(t)
+		rt.Stream(testutil.Run(tc.stdout, tc.stderr, 0), nil)
+		r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "cat")
+		if r.code != 0 || r.err != "" {
+			t.Errorf("%s: code %d: %.200s", tc.name, r.code, r.err)
+			continue
+		}
+		m := decode(t, r.out)
+		out, _ := m["stdout"].(string)
+		errs, _ := m["stderr"].(string)
+		if len(out) != tc.wantOut || len(errs) != tc.wantErr {
+			t.Errorf("%s: kept %d stdout and %d stderr bytes, want %d and %d", tc.name, len(out), len(errs), tc.wantOut, tc.wantErr)
+		}
+		got, present := m["truncated"]
+		if tc.truncated && got != true || !tc.truncated && present {
+			t.Errorf("%s: truncated = %v (present %v), want %v", tc.name, got, present, tc.truncated)
+		}
+	}
+}
+
+func TestMicroVMExec_OutputCapYAMLAndExit(t *testing.T) {
+	h, _, rt := microVMHarness(t)
+	rt.Stream(testutil.Run(bytes.Repeat([]byte("x"), wantCap+1), nil, 3), nil)
+	r := h.run("microvm", "exec", microVMInstance, "-o", "yaml", "--", "cat")
+	// The command's own failure is still its exit code; the document is the same.
+	if r.code != exitcode.CommandFailed || !strings.Contains(r.out, "truncated: true") || !strings.Contains(r.out, "exitCode: 3") {
+		t.Errorf("code %d, document tail %q", r.code, r.out[max(0, len(r.out)-120):])
+	}
+	h, _, rt = microVMHarness(t)
+	rt.Stream(testutil.Run([]byte("ok"), nil, 0), nil)
+	if r := h.run("microvm", "exec", microVMInstance, "-o", "yaml", "--", "echo"); strings.Contains(r.out, "truncated") {
+		t.Errorf("a whole yaml document says it is truncated: %q", r.out)
+	}
+}
+
+// The table output is a stream to the terminal, not a document: no cap.
+func TestMicroVMExec_StreamIsNotCapped(t *testing.T) {
+	h, _, rt := microVMHarness(t)
+	rt.Stream(testutil.Run(bytes.Repeat([]byte("x"), wantCap+1), nil, 0), nil)
+	r := h.run("microvm", "exec", microVMInstance, "--", "cat")
+	if r.code != 0 || len(r.out) != wantCap+1 {
+		t.Errorf("code %d, %d bytes reached the terminal", r.code, len(r.out))
+	}
+}
+
+// What the runtime says about a connect it refuses for the microVM's lifetime
+// or state is kept, with what it means for the person.
+func TestMicroVMExec_ConnectRefusalHints(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		report string
+		want   []string
+		not    string
+	}{
+		{"limit", 400, `{"code":400,"message":"timeout is longer than the maximum instance length"}`, "BAD_REQUEST",
+			[]string{"timeout is longer than the maximum instance length", "maximum lifetime"}, "not running"},
+		{"limit without a message", 400, ``, "BAD_REQUEST", []string{"Bad Request", "maximum lifetime"}, "not running"},
+		{"not running", 409, `{"code":409,"message":"sandbox is not running"}`, "CONFLICT",
+			[]string{"sandbox is not running", "the microVM is not running"}, "maximum lifetime"},
+		{"not running without a message", 409, ``, "CONFLICT", []string{"Conflict", "the microVM is not running"}, "maximum lifetime"},
+		{"not found has no hint", 404, `{"code":404,"message":"microVM not found"}`, "NOT_FOUND",
+			[]string{"microVM not found"}, "maximum lifetime"},
+	} {
+		h, _, rt := microVMHarness(t)
+		rt.OnConnect(testutil.Reply(tc.status, tc.body))
+		r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "id")
+		if r.code != exitcode.APIRefusal {
+			t.Errorf("%s: code %d: %s", tc.name, r.code, r.err)
+			continue
+		}
+		e := decode(t, r.err)
+		msg, _ := e["error"].(string)
+		if e["code"] != tc.report || strings.Contains(msg, tc.not) || strings.Contains(msg, testutil.MicroVMAPIKey) {
+			t.Errorf("%s: %v", tc.name, e)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(msg, w) {
+				t.Errorf("%s: message %q lacks %q", tc.name, msg, w)
+			}
 		}
 	}
 }
