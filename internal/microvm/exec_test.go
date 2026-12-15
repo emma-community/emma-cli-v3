@@ -574,12 +574,12 @@ func TestExec_SIGTERMIgnoredThenSIGKILL(t *testing.T) {
 	}
 }
 
-// An end that comes while the SIGKILL call still runs wins over the confirm
-// timer that fired meanwhile: the command was killed, not left running.
 // raceRuns repeats a test whose outcome a broken run loop would leave to
-// select's random choice, so that a regression fails all but every 2^20th run.
+// select's random choice, so that such a regression passes only once in 2^20.
 const raceRuns = 20
 
+// An end that comes while the SIGKILL call still runs wins over the confirm
+// timer that fired meanwhile: the command was killed, not left running.
 func TestExec_EndDuringASlowSIGKILLWins(t *testing.T) {
 	for range raceRuns {
 		endDuringASlowSIGKILL(t)
