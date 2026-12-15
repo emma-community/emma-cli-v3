@@ -133,7 +133,10 @@ Exit 5 has four shapes; `code` and `details` tell them apart.
 - `code` `NO_USABLE_ANSWER` (a read, or a write refused before it ran: 5xx, 429,
   network, an HTML page): nothing was written, so retrying is safe. Wait
   `details.retryAfterSeconds` when present, else back off 5 s, doubling to 60 s,
-  and give up after a few tries.
+  and give up after a few tries. Exception, `emma microvm exec`: when the message
+  starts "the runtime reports that nothing was started in the microVM", the
+  agent said so but the CLI cannot show it, so do not retry a command that is
+  not idempotent before checking its effect.
 - `details.idempotencyKey` is set: the write may have happened. Do not order
   again with a new key. Look first: `emma order list -o json`. If the order is
   not there, replay it with the same key:
@@ -233,7 +236,7 @@ export EMMA_MICROVM_DOMAIN=microvm.example.com EMMA_MICROVM_API_KEY=…
 # The microVM is a product instance: order it (product key `micro-vm`), then
 id=$(emma order changes "$order" -o name)
 emma microvm exec "$id" -o json -- sh -c 'python3 --version'
-#   0: done. stdout {instanceId, sandboxId, exitCode, stdout, stderr}.
+#   0: done. stdout {instanceId, sandboxId, exitCode, stdout, stderr[, truncated]}.
 #   7: COMMAND_FAILED: the command exited non-zero; read stdout .exitCode
 #      and .stderr. The microVM is fine; fix the command.
 #   2 NOT_A_MICROVM: the instance has no sandboxId (not a microVM, or its
@@ -241,6 +244,12 @@ emma microvm exec "$id" -o json -- sh -c 'python3 --version'
 #   6: the microVM API key is missing or refused: tell the user.
 #   5 OUTCOME_UNKNOWN: the stream broke after the command started; it may
 #      have run. Check its effect before running it again.
+#   5 NO_USABLE_ANSWER: the connect got no usable answer, no command was
+#      started: running it again is safe. If the message says "the runtime
+#      reports that nothing was started", the agent said it, but a retry is
+#      not promised safe: verify first when the command is not idempotent.
+#   stdout .truncated true: stdout or stderr went past 16 MiB and the rest
+#      was dropped; send big output to a file in the microVM and read it in parts.
 emma instance delete "$id" --yes --wait -o json   # delete by order, as any instance
 ```
 

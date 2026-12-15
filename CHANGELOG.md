@@ -22,6 +22,16 @@ Behaviour changes:
   `addressSpace` placeholder. Plan check accepts a subnetwork without one,
   but Hetzner refuses it after the order is placed ("invalid subnetwork").
 
+- `emma microvm exec`: when the microVM agent itself answers Unavailable or
+  DeadlineExceeded before it sent anything, the exit is 5 `NO_USABLE_ANSWER`
+  (it was 5 `OUTCOME_UNKNOWN`), with a message that does not say a retry is
+  safe: verify before re-running a command that is not idempotent. A broken
+  connection or a proxy's 502/503 before any answer stays `OUTCOME_UNKNOWN`.
+- `emma microvm exec -o json|yaml` keeps at most 16 MiB of stdout and 16 MiB of
+  stderr and adds `"truncated": true` when it dropped the rest (the key is
+  absent otherwise). A connect refused with HTTP 400 or 409 adds what it usually
+  means (the microVM's lifetime limit, the microVM is not running) after the
+  runtime's message.
 - Exit code 7 `COMMAND_FAILED` is new: `emma microvm exec` exits with it when
   the command it ran exited non-zero or by a signal.
 
