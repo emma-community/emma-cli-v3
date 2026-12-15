@@ -201,7 +201,7 @@ func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, mi
 	if errors.As(err, &killed) {
 		res = killed.Result
 	} else if err != nil {
-		return microVMError(ctx, err)
+		return withWarnings(microVMError(ctx, err), warnings)
 	}
 	if !stream {
 		if err := a.render(output.View{Data: execResult{
@@ -219,6 +219,15 @@ func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, mi
 		return &exitcode.CommandError{ExitCode: res.ExitCode, Status: statusOf(res)}
 	}
 	return nil
+}
+
+// withWarnings adds the warnings collected under -o json and -o yaml to the
+// details of err: stderr then holds one document, and they are not lost.
+func withWarnings(err error, warnings []string) error {
+	if len(warnings) == 0 {
+		return err
+	}
+	return &exitcode.Annotated{Err: err, Extra: map[string]any{"warnings": warnings}}
 }
 
 // statusOf is how the agent describes the end of a command.
