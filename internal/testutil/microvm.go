@@ -70,9 +70,10 @@ type MicroVMRuntime struct {
 	procs   map[string]chan process.Signal
 	signals []SignalRecord
 	// ignore are the signals a held command ignores; signalErr fails every
-	// SendSignal.
+	// SendSignal; onSignal, when set, runs first on every SendSignal.
 	ignore    map[process.Signal]bool
 	signalErr error
+	onSignal  func(context.Context, process.Signal)
 	// push carries events (or an error that ends the stream) to a held command.
 	push chan any
 	// done is closed when the test ends: it ends the held commands, so that a
@@ -274,6 +275,14 @@ func (rt *MicroVMRuntime) FailSignals(err error) {
 	rt.signalErr = err
 }
 
+// OnSignal makes every SendSignal run f before it is handled, outside the
+// runtime's lock: f may block, as an agent that does not answer.
+func (rt *MicroVMRuntime) OnSignal(f func(context.Context, process.Signal)) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.onSignal = f
+}
+
 // Push makes a held command send ev.
 func (rt *MicroVMRuntime) Push(ev *process.ProcessEvent) { rt.push <- ev }
 
@@ -395,9 +404,15 @@ func (f fakeProcess) hold(ctx context.Context, s *connect.ServerStream[process.S
 
 // SendSignal records the signal and delivers it to the held command of the
 // tag: NotFound when none runs, as the agent answers for an ended process.
-func (f fakeProcess) SendSignal(_ context.Context, req *connect.Request[process.SendSignalRequest]) (*connect.Response[process.SendSignalResponse], error) {
+func (f fakeProcess) SendSignal(ctx context.Context, req *connect.Request[process.SendSignalRequest]) (*connect.Response[process.SendSignalResponse], error) {
 	tag := req.Msg.GetProcess().GetTag()
 	sig := req.Msg.GetSignal()
+	f.rt.mu.Lock()
+	hook := f.rt.onSignal
+	f.rt.mu.Unlock()
+	if hook != nil {
+		hook(ctx, sig)
+	}
 	f.rt.mu.Lock()
 	defer f.rt.mu.Unlock()
 	f.rt.signals = append(f.rt.signals, SignalRecord{Tag: tag, Signal: sig})

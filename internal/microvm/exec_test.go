@@ -780,6 +780,60 @@ func TestExec_RefreshFailuresUntilTheDeadline(t *testing.T) {
 	}
 }
 
+// An agent that does not answer a signal does not stretch the kill: each
+// wait starts before its signal is sent and bounds it, so the kill ends
+// within --timeout + KillGrace + KillConfirm, inside the agent's deadline.
+func TestExec_BlockedSignalFitsTheKillBudget(t *testing.T) {
+	grace, confirm := microvm.KillGrace, microvm.KillConfirm
+	microvm.KillGrace, microvm.KillConfirm = 300*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { microvm.KillGrace, microvm.KillConfirm = grace, confirm })
+	h := newExecHarness(t)
+	h.hold()
+	type call struct {
+		sig    process.Signal
+		armed  int
+		budget time.Duration
+	}
+	calls := make(chan call, 2)
+	h.rt.OnSignal(func(ctx context.Context, sig process.Signal) {
+		wait := microvm.KillGrace
+		if sig == process.Signal_SIGNAL_SIGKILL {
+			wait = microvm.KillConfirm
+		}
+		budget := time.Hour
+		if dl, ok := ctx.Deadline(); ok {
+			budget = time.Until(dl)
+		}
+		calls <- call{sig, h.fc.Created(wait), budget}
+		<-ctx.Done() // no answer
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	r := h.start(ctx, microvm.ExecOptions{Lease: lease})
+	h.fc.AwaitTimer(t, cadence)
+	cancel()
+	for _, want := range []struct {
+		sig  process.Signal
+		wait time.Duration
+	}{{process.Signal_SIGNAL_SIGTERM, microvm.KillGrace}, {process.Signal_SIGNAL_SIGKILL, microvm.KillConfirm}} {
+		var c call
+		select {
+		case c = <-calls:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no %s", want.sig)
+		}
+		if c.sig != want.sig || c.armed != 1 || c.budget > want.wait {
+			t.Errorf("%s: %d timers of %s armed before it was sent, %s to answer; want 1 and at most %s", c.sig, c.armed, want.wait, c.budget, want.wait)
+		}
+		h.fc.AwaitTimer(t, want.wait)
+		h.fc.Advance(want.wait)
+	}
+	_, err := r.wait(t, h)
+	var ue *microvm.UnkilledError
+	if !errors.As(err, &ue) || ue.Signalled {
+		t.Fatalf("%T %v", err, err)
+	}
+}
+
 type failingWriter struct {
 	err   error
 	calls *atomic.Int32
