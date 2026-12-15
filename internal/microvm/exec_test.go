@@ -780,9 +780,15 @@ func TestExec_RefreshFailuresUntilTheDeadline(t *testing.T) {
 	}
 }
 
-type failingWriter struct{ err error }
+type failingWriter struct {
+	err   error
+	calls *atomic.Int32
+}
 
-func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
+func (w failingWriter) Write([]byte) (int, error) {
+	w.calls.Add(1)
+	return 0, w.err
+}
 
 // An output the CLI cannot write ends the command, as a timeout does: the
 // error names the write error and how the kill went. A broken pipe is the
@@ -811,8 +817,11 @@ func TestExec_WriteErrorKills(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newExecHarness(t)
-			h.out = failingWriter{syscall.ENOSPC}
-			h.rt.Stream(testutil.Run([]byte("working"), nil, 0)[:2], nil)
+			var calls atomic.Int32
+			h.out = failingWriter{syscall.ENOSPC, &calls}
+			// More output follows the one that fails, and is dropped; the end
+			// pushed after it comes after it.
+			h.rt.Stream(append(testutil.Run([]byte("working"), nil, 0)[:2], testutil.Run([]byte("more"), nil, 0)[1]), nil)
 			h.started = h.rt.Hold()
 			tc.arrange(h.rt)
 			r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
@@ -838,11 +847,14 @@ func TestExec_WriteErrorKills(t *testing.T) {
 			if !strings.Contains(err.Error(), "could not write the command's output") || !strings.Contains(err.Error(), syscall.ENOSPC.Error()) {
 				t.Errorf("message %q", err)
 			}
+			if n := calls.Load(); n != 1 {
+				t.Errorf("%d writes: the output after a write error is dropped", n)
+			}
 		})
 	}
 
 	h := newExecHarness(t)
-	h.out = failingWriter{syscall.EPIPE}
+	h.out = failingWriter{syscall.EPIPE, new(atomic.Int32)}
 	h.rt.Stream(testutil.Run([]byte("working"), nil, 0)[:2], nil)
 	h.started = h.rt.Hold()
 	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})

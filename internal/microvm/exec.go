@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"connectrpc.com/connect"
@@ -42,6 +43,8 @@ type KillReason int
 const (
 	KilledByTimeout KillReason = iota + 1
 	KilledByCancel
+	// KilledByOutput is output the CLI could not write; see [OutputError].
+	KilledByOutput
 )
 
 // KilledError is a command that ended after the CLI signalled it. Result is
@@ -147,7 +150,11 @@ func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []strin
 	r.wg.Add(1)
 	go r.receive(streamCtx, req)
 	defer r.close()
-	return r.loop(ctx)
+	res, err := r.loop(ctx)
+	if r.kill != nil && r.kill.reason == KilledByOutput {
+		return nil, &OutputError{Err: r.writeErr, Kill: err}
+	}
+	return res, err
 }
 
 // newTag names a start so that a signal reaches its process.
@@ -193,6 +200,9 @@ type run struct {
 	// deadline is --timeout; grace and confirm are the kill's waits.
 	deadline, grace, confirm Timer
 	kill                     *kill
+	// writeErr is the first output the CLI could not write; the output after
+	// it is dropped.
+	writeErr error
 }
 
 func (r *run) authorize(h http.Header) {
@@ -297,9 +307,9 @@ func (r *run) take(ctx context.Context, it item) (res *Result, done bool, err er
 		r.silence = r.c.clock().NewTimer(silenceAfter(r.lease.cadence))
 	}
 	switch {
-	case it.ev.GetData() != nil:
+	case it.ev.GetData() != nil && r.writeErr == nil:
 		if err := write(it.ev.GetData(), r.stdout, r.stderr); err != nil {
-			return nil, true, err
+			return r.writeFailed(err)
 		}
 	case it.ev.GetEnd() != nil:
 		end := it.ev.GetEnd()
@@ -308,6 +318,20 @@ func (r *run) take(ctx context.Context, it item) (res *Result, done bool, err er
 			return nil, true, &KilledError{Reason: r.kill.reason, Result: res}
 		}
 		return res, true, nil
+	}
+	return nil, false, nil
+}
+
+// writeFailed ends the command whose output could not be written, unless
+// the CLI is ending it already. A broken pipe is the reader gone: its error
+// ends the run at once, as before.
+func (r *run) writeFailed(err error) (*Result, bool, error) {
+	if errors.Is(err, syscall.EPIPE) {
+		return nil, true, err
+	}
+	r.writeErr = err
+	if err := r.end(KilledByOutput); err != nil {
+		return nil, true, err
 	}
 	return nil, false, nil
 }

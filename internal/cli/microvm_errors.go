@@ -36,9 +36,14 @@ const (
 // answer from the agent before the command started NO_USABLE_ANSWER (safe to
 // retry), a connect without an answer and the agent's own "nothing was
 // started" NO_USABLE_ANSWER without saying a retry is safe, a command the CLI
-// meant to end but did not see end exit 5 (it may still run), and any other
-// failure after the request was sent OUTCOME_UNKNOWN.
+// meant to end but did not see end exit 5 (it may still run), a command
+// whose output the CLI could not write exit 5 too, and any other failure after
+// the request was sent OUTCOME_UNKNOWN.
 func microVMError(ctx context.Context, err error) error {
+	var output *microvm.OutputError
+	if errors.As(err, &output) {
+		return &exitcode.OutcomeUnknownError{Msg: output.Error(), Err: err}
+	}
 	var unkilled *microvm.UnkilledError
 	if errors.As(err, &unkilled) {
 		if unkilled.Reason == microvm.KilledByCancel {
