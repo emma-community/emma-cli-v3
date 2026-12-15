@@ -495,8 +495,9 @@ or value exits 1.
 
 Results go to stdout; errors and notes go to stderr. For every command,
 writing the final error to stderr waits at most 1 s: a stderr nobody reads
-loses it, and it does not hold back the exit code. Notes on stderr before it
-are written as before, and documents on stdout in full. Under `-o json` (and `-o yaml`) an error is a document on stderr:
+loses it, and it does not hold back the exit code. Other notes on stderr before
+it are written as before (except `emma microvm exec`'s warnings, also waited
+for at most 1 s, see that command), and documents on stdout in full. Under `-o json` (and `-o yaml`) an error is a document on stderr:
 
 ```json
 {"error": "emma: GET /external/v1/projects: HTTP 403 FORBIDDEN: …", "status": 403, "code": "FORBIDDEN", "details": null}

@@ -11,8 +11,9 @@ Behaviour changes:
 
 - Every command: writing the final error to stderr waits at most 1 s, so a
   stderr that stopped reading (a paused terminal) no longer holds back the
-  exit code at that write; the error is then lost. Other notes on stderr and
-  documents on stdout are written as before.
+  exit code at that write; the error is then lost. Other notes on stderr
+  (except `emma microvm exec`'s warnings, see below) and documents on stdout
+  are written as before.
 - `emma product template`: placed, a `--set` `providerComputeType` now fills
   the `cpuType`, `cpuCount` and `ramSizeMb` that type fixes, unless `--set`
   gives them. Before, a SHARED-only type such as Hetzner's cx23 kept the
