@@ -52,7 +52,7 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 func keeper(rt roundTrip) (*leaseKeeper, *[]string) {
 	var warns []string
 	c := &Client{Domain: "microvm.example.com", HTTP: &http.Client{Transport: rt}, Warn: func(m string) { warns = append(warns, m) }}
-	return newLeaseKeeper(c, "vm", time.Minute, time.Now()), &warns
+	return newLeaseKeeper(c, c.warn, "vm", time.Minute, time.Now()), &warns
 }
 
 // A refresh with no answer within the retry interval is given up, warned

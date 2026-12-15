@@ -85,14 +85,15 @@ type leaseKeeper struct {
 	failure    error
 	notRunning int
 	warned     map[string]bool
+	warn       func(msg string)
 }
 
 // newLeaseKeeper keeps the lease of microVM id, which the connect sent at
-// connected extended to lease.
-func newLeaseKeeper(c *Client, id string, lease time.Duration, connected time.Time) *leaseKeeper {
+// connected extended to lease. A refused extension goes to warn.
+func newLeaseKeeper(c *Client, warn func(msg string), id string, lease time.Duration, connected time.Time) *leaseKeeper {
 	d := leaseDuration(lease)
 	return &leaseKeeper{c: c, id: id, lease: d, cadence: d / 2, retry: refreshRetry(d), sent: connected, expires: connected.Add(d),
-		results: make(chan error, 1), warned: map[string]bool{}}
+		results: make(chan error, 1), warned: map[string]bool{}, warn: warn}
 }
 
 // arm schedules the first refresh: a half lease after the connect, at once
@@ -185,7 +186,7 @@ func (k *leaseKeeper) answered(err error) error {
 	}
 	if !k.warned[cause] {
 		k.warned[cause] = true
-		k.c.warn(k.failure.Error() + "; the command keeps running until the runtime pauses the VM")
+		k.warn(k.failure.Error() + "; the command keeps running until the runtime pauses the VM")
 	}
 	if k.notRunning >= notRunningLimit {
 		return &StreamError{Err: fmt.Errorf("the runtime answered %d refreshes in a row that the microVM is not running", k.notRunning), Lease: k.failure}

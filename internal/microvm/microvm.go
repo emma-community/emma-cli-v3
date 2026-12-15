@@ -43,8 +43,10 @@ type Client struct {
 	HTTP *http.Client
 	// Clock makes the timers of a running command; nil is the wall clock.
 	Clock Clock
-	// Warn gets the warnings of a running command, such as a refused
-	// extension of the microVM's lifetime; nil drops them.
+	// Warn gets the warnings, such as a refused extension of the microVM's
+	// lifetime; nil drops them. During Exec it is called from a goroutine of
+	// its own, which Exec waits for only briefly: a Warn that blocks may get
+	// the last warnings after Exec returned, or never.
 	Warn func(msg string)
 }
 

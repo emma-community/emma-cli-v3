@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,10 +16,10 @@ import (
 )
 
 // stalledWriter is a reader that stops reading, a pager nobody scrolls: each
-// write waits until the test lets it through.
+// write waits until the test lets it through, or fails it.
 type stalledWriter struct {
 	started chan string
-	release chan struct{}
+	release chan error
 
 	mu  sync.Mutex
 	got bytes.Buffer
@@ -27,14 +28,16 @@ type stalledWriter struct {
 // newStalledWriter is a stalled writer that lets every write through when the
 // test ends.
 func newStalledWriter(t *testing.T) *stalledWriter {
-	w := &stalledWriter{started: make(chan string, 16), release: make(chan struct{})}
+	w := &stalledWriter{started: make(chan string, 16), release: make(chan error)}
 	t.Cleanup(func() { close(w.release) })
 	return w
 }
 
 func (w *stalledWriter) Write(p []byte) (int, error) {
 	w.started <- string(p)
-	<-w.release
+	if err := <-w.release; err != nil {
+		return 0, err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.got.Write(p)
@@ -53,7 +56,10 @@ func (w *stalledWriter) next(t *testing.T) string {
 }
 
 // let lets the write under way through.
-func (w *stalledWriter) let() { w.release <- struct{}{} }
+func (w *stalledWriter) let() { w.release <- nil }
+
+// fail ends the write under way with err.
+func (w *stalledWriter) fail(err error) { w.release <- err }
 
 func (w *stalledWriter) written() string {
 	w.mu.Lock()
@@ -74,7 +80,8 @@ func (h *execHarness) stall(t *testing.T) *stalledWriter {
 }
 
 // A reader that stops reading does not hold off --timeout: SIGTERM is sent
-// and the end of the command is returned while the write still waits.
+// and the end of the command is returned while the write still waits, with
+// a warning that the output is cut short.
 func TestExec_StalledReaderTimeoutKills(t *testing.T) {
 	h := newExecHarness(t)
 	w := h.stall(t)
@@ -94,8 +101,8 @@ func TestExec_StalledReaderTimeoutKills(t *testing.T) {
 	if got := h.rt.Signals(); len(got) != 1 || got[0].Signal != process.Signal_SIGNAL_SIGTERM {
 		t.Errorf("signals %v", got)
 	}
-	if len(h.warnings()) != 0 {
-		t.Errorf("warnings %q: no output was dropped", h.warnings())
+	if w := h.warnings(); len(w) != 1 || !strings.Contains(w[0], "could not write the command's output") || !strings.Contains(w[0], "cut short") {
+		t.Errorf("warnings %q, want one that the output is cut short", w)
 	}
 }
 
@@ -166,11 +173,17 @@ func TestExec_SlowReaderGetsAllOutputInOrder(t *testing.T) {
 		h.rt.Push(stdout(s))
 	}
 	h.rt.Push(end(0, true, "exit status 0"))
-	for _, want := range []string{"a", "b", "c"} {
+	for i, want := range []string{"a", "b", "c"} {
 		if got := w.next(t); got != want {
 			t.Fatalf("write %q, want %q", got, want)
 		}
-		time.Sleep(10 * time.Millisecond)
+		// The first write takes longer than the run ever waits for one: a
+		// run that read on while it waited would drop the rest.
+		pause := 10 * time.Millisecond
+		if i == 0 {
+			pause = 500 * time.Millisecond
+		}
+		time.Sleep(pause)
 		if r.returned() {
 			t.Fatalf("Exec returned before %q was written", want)
 		}
@@ -280,5 +293,68 @@ func TestExec_SlowReaderDuringAKillKeepsTheOutput(t *testing.T) {
 	}
 	if len(h.warnings()) != 0 {
 		t.Errorf("warnings %q: nothing was dropped", h.warnings())
+	}
+}
+
+// A cut is warned about once: the stalled write that then fails adds no
+// second warning.
+func TestExec_StalledWriteThatFailsAfterTheCutIsNotWarnedAgain(t *testing.T) {
+	h := newExecHarness(t)
+	w := h.stall(t)
+	h.hold()
+	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM)
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.rt.Push(stdout("working"))
+	w.next(t)
+	h.fc.AwaitTimer(t, time.Second)
+	h.fc.Advance(time.Second)
+	eventually(t, func() bool { return len(h.rt.Signals()) == 1 }, "the SIGTERM")
+	h.rt.Push(stdout("cleaning up"))
+	eventually(t, func() bool { return len(h.warnings()) == 1 }, "the cut")
+	w.fail(syscall.ENOSPC)
+	time.Sleep(50 * time.Millisecond) // the run takes the failure before the end
+	h.rt.Push(end(143, true, "exit status 143"))
+	_, err := r.wait(t, h)
+	if !errors.As(err, new(*microvm.KilledError)) {
+		t.Fatalf("%T %v", err, err)
+	}
+	if w := h.warnings(); len(w) != 1 || !strings.Contains(w[0], "terminated") {
+		t.Errorf("warnings %q, want only the cut", w)
+	}
+}
+
+// The last write of a killed command that fails after its end is warned
+// about once, unless the reader is gone (a broken pipe), as during the run.
+func TestExec_LastWriteFailsAfterTheEndOfAKill(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		warns int
+	}{
+		{syscall.ENOSPC, 1},
+		{syscall.EPIPE, 0},
+	} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			h := newExecHarness(t)
+			w := h.stall(t)
+			h.hold()
+			h.rt.Ignore(process.Signal_SIGNAL_SIGTERM)
+			r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+			h.rt.Push(stdout("working"))
+			w.next(t)
+			h.fc.AwaitTimer(t, time.Second)
+			h.fc.Advance(time.Second)
+			eventually(t, func() bool { return len(h.rt.Signals()) == 1 }, "the SIGTERM")
+			h.rt.Push(end(143, true, "exit status 143"))
+			time.Sleep(50 * time.Millisecond) // the run has the end and waits for the write
+			w.fail(tc.err)
+			_, err := r.wait(t, h)
+			if !errors.As(err, new(*microvm.KilledError)) {
+				t.Fatalf("%T %v", err, err)
+			}
+			warns := h.warnings()
+			if len(warns) != tc.warns || tc.warns == 1 && (!strings.Contains(warns[0], tc.err.Error()) || !strings.Contains(warns[0], "cut short")) {
+				t.Errorf("warnings %q, want %d", warns, tc.warns)
+			}
+		})
 	}
 }

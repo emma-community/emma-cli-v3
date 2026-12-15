@@ -186,10 +186,13 @@ func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, mi
 	// A person reads the output as it comes; a document needs all of it, and
 	// the warnings go into it: stderr holds one document under -o json.
 	stream := a.format == output.Table || a.format == output.Name
-	var warnings []string
-	warn := func(msg string) { warnings = append(warnings, msg) }
+	// The warnings come from a goroutine of the run's own, beside the writes
+	// of the command's output.
+	warnings := &warningLog{}
+	warn := warnings.add
+	errOut := &syncWriter{w: a.IO.Err}
 	if stream {
-		warn = func(msg string) { _, _ = fmt.Fprintln(a.IO.Err, "Warning: "+msg) }
+		warn = func(msg string) { _, _ = fmt.Fprintln(errOut, "Warning: "+msg) }
 	}
 	sc := &microvm.Client{Domain: s.MicroVMDomain, APIKey: s.MicroVMAPIKey, HTTP: a.HTTPClient, Clock: a.timers, Warn: warn}
 	lease := leaseOf(in)
@@ -200,20 +203,20 @@ func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, mi
 	stdout, stderr := newCappedBuffer(execOutputCap), newCappedBuffer(execOutputCap)
 	outW, errW := io.Writer(stdout), io.Writer(stderr)
 	if stream {
-		outW, errW = a.IO.Out, a.IO.Err
+		outW, errW = a.IO.Out, errOut
 	}
 	res, err := sc.Exec(ctx, sb, cmd, args, outW, errW, microvm.ExecOptions{Lease: lease, Timeout: timeout})
 	var killed *microvm.KilledError
 	if errors.As(err, &killed) {
 		res = killed.Result
 	} else if err != nil {
-		return withWarnings(microVMError(ctx, err), warnings)
+		return withWarnings(microVMError(ctx, err), warnings.all())
 	}
 	if !stream {
 		if err := a.render(output.View{Data: execResult{
 			InstanceID: in.ProductInstanceId.String(), MicroVMID: microVMID, ExitCode: res.ExitCode,
 			Stdout: string(stdout.Bytes()), Stderr: string(stderr.Bytes()),
-			Truncated: stdout.Truncated() || stderr.Truncated(), Warnings: warnings,
+			Truncated: stdout.Truncated() || stderr.Truncated(), Warnings: warnings.all(),
 		}}); err != nil {
 			return err
 		}

@@ -119,7 +119,10 @@ const startDeadlineSlack = 3 * time.Second
 // holds off neither the end of opts.Timeout, a cancel nor the lifetime
 // extensions. During a kill, output that comes while the reader is still
 // busy is dropped with a warning; Exec may then return while that last write
-// still runs, and the writers get no write after it.
+// still runs, and the writers get no write after it. A last write that fails,
+// or is still under way after a short wait, is warned about too. The
+// warnings go to [Client.Warn] from a goroutine of their own, which Exec
+// waits for only briefly: a stalled warning reader holds off nothing either.
 func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []string, stdout, stderr io.Writer, opts ExecOptions) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, &StreamError{Err: err}
@@ -129,9 +132,10 @@ func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []strin
 		domain = *sb.Domain
 	}
 	base := fmt.Sprintf("https://%d-%s.%s", envdPort, sb.MicroVMID, domain)
+	warns := newWarner(c)
 	r := &run{
-		c: c, client: processconnect.NewProcessClient(c.http(), base), tag: newTag(), stdout: stdout, stderr: stderr,
-		lease: newLeaseKeeper(c, sb.MicroVMID, sb.leaseOr(opts.Lease), sb.connectedAt(c.clock())), items: make(chan item), written: make(chan error, 1), quit: make(chan struct{}),
+		c: c, client: processconnect.NewProcessClient(c.http(), base), tag: newTag(), stdout: stdout, stderr: stderr, warns: warns,
+		lease: newLeaseKeeper(c, warns.warn, sb.MicroVMID, sb.leaseOr(opts.Lease), sb.connectedAt(c.clock())), items: make(chan item), written: make(chan error, 1), quit: make(chan struct{}),
 	}
 	if sb.EnvdAccessToken != nil {
 		r.token = *sb.EnvdAccessToken
@@ -192,6 +196,7 @@ type run struct {
 	token  string
 	stdout io.Writer
 	stderr io.Writer
+	warns  *warner
 
 	cancel context.CancelFunc
 	items  chan item
@@ -216,6 +221,9 @@ type run struct {
 // errBehind is output that came during a kill while the reader was still
 // busy with the output before it.
 var errBehind = errors.New("the reader fell behind while the command was being terminated")
+
+// errStalled is the last write still under way when the run is over.
+var errStalled = fmt.Errorf("the reader did not take the last output within %s", writeSettle)
 
 func (r *run) authorize(h http.Header) {
 	if r.token != "" {
@@ -442,10 +450,14 @@ func (r *run) writeFailed(err error) (*Result, bool, error) {
 	return nil, false, nil
 }
 
-// cutShort drops the output from err on, with a warning.
+// cutShort drops the output from err on, with a warning; only the first cut
+// of a run counts.
 func (r *run) cutShort(err error) {
+	if r.writeErr != nil {
+		return
+	}
 	r.writeErr = err
-	r.c.warn(fmt.Sprintf("could not write the command's output (%v); the output is cut short", err))
+	r.warns.warn(fmt.Sprintf("could not write the command's output (%v); the output is cut short", err))
 }
 
 // end starts to end the command for reason: SIGTERM now, SIGKILL after the
@@ -485,20 +497,13 @@ func (r *run) signal(sig process.Signal, within time.Duration) {
 	}
 }
 
-// close stops every timer and the refreshes, ends the stream and waits for
-// its receiver to close it.
+// close waits briefly for the last write and the warnings, stops every timer
+// and the refreshes, ends the stream and waits for its receiver to close it.
 func (r *run) close() {
 	if r.writing && r.writeErr == nil {
-		// The last write is ordered before the return, unless the reader
-		// stalls: then it ends into the buffer of written.
-		t := time.NewTimer(writeSettle)
-		select {
-		case err := <-r.written:
-			_ = err // the run is over: a failure of its last write has no one to tell
-		case <-t.C:
-		}
-		t.Stop()
+		r.lastWrite()
 	}
+	r.warns.flush()
 	for _, t := range []Timer{r.deadline, r.silence, r.grace, r.confirm} {
 		stop(t)
 	}
@@ -506,6 +511,23 @@ func (r *run) close() {
 	r.cancel()
 	close(r.quit)
 	r.wg.Wait()
+}
+
+// lastWrite orders the last write before the return, unless the reader
+// stalls: then the write ends into the buffer of written. A last write that
+// fails or stalls cuts the output short; a broken pipe is the reader gone.
+func (r *run) lastWrite() {
+	t := time.NewTimer(writeSettle)
+	defer t.Stop()
+	var err error
+	select {
+	case err = <-r.written:
+	case <-t.C:
+		err = errStalled
+	}
+	if err != nil && !errors.Is(err, syscall.EPIPE) {
+		r.cutShort(err)
+	}
 }
 
 func stop(t Timer) {
