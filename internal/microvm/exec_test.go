@@ -795,6 +795,7 @@ func TestExec_BlockedSignalFitsTheKillBudget(t *testing.T) {
 		budget time.Duration
 	}
 	calls := make(chan call, 2)
+	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM, process.Signal_SIGNAL_SIGKILL)
 	h.rt.OnSignal(func(ctx context.Context, sig process.Signal) {
 		wait := microvm.KillGrace
 		if sig == process.Signal_SIGNAL_SIGKILL {

@@ -99,9 +99,6 @@ func (e *OutputError) Error() string {
 // user's or --timeout's.
 func (e *OutputError) Unwrap() error { return e.Err }
 
-// signalTimeout bounds one signal the CLI sends to the agent.
-const signalTimeout = 5 * time.Second
-
 // startDeadlineSlack is added to --timeout and the kill's waits in the start's
 // Connect-Timeout-Ms, so the agent's own deadline only ends a command the CLI
 // could not end.
@@ -263,8 +260,8 @@ func (r *run) loop(ctx context.Context) (*Result, error) {
 			err = &StreamError{Err: fmt.Errorf("the agent sent nothing, not even a keepalive, for %s", silenceAfter(r.lease.cadence)), Lease: r.lease.failure}
 		case <-timerC(r.grace):
 			r.grace = nil
-			r.signal(process.Signal_SIGNAL_SIGKILL)
 			r.confirm = r.c.clock().NewTimer(KillConfirm)
+			r.signal(process.Signal_SIGNAL_SIGKILL, KillConfirm)
 		case <-timerC(r.confirm):
 			r.confirm = nil
 			err = r.kill.err
@@ -350,14 +347,16 @@ func (r *run) end(reason KillReason) error {
 	if r.lease.notRunningVM() {
 		return &UnkilledError{Reason: reason, Err: fmt.Errorf("the runtime said the microVM is not running, it may be paused: %w", r.lease.failure)}
 	}
-	r.signal(process.Signal_SIGNAL_SIGTERM)
 	r.grace = r.c.clock().NewTimer(KillGrace)
+	r.signal(process.Signal_SIGNAL_SIGTERM, KillGrace)
 	return nil
 }
 
-// signal sends sig to the command by its tag.
-func (r *run) signal(sig process.Signal) {
-	ctx, cancel := context.WithTimeout(context.Background(), signalTimeout)
+// signal sends sig to the command by its tag. The wait that follows it starts
+// before it is sent and bounds it, so an agent that does not answer does not
+// stretch the kill past --timeout + KillGrace + KillConfirm.
+func (r *run) signal(sig process.Signal, within time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()
 	req := connect.NewRequest(&process.SendSignalRequest{
 		Process: &process.ProcessSelector{Selector: &process.ProcessSelector_Tag{Tag: r.tag}},
