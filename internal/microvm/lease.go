@@ -151,7 +151,9 @@ func (k *leaseKeeper) answered(err error) error {
 	k.wg.Wait()
 	stop(k.tick)
 	k.tick = nil
-	if k.abandoned && err != nil {
+	// Only the cancel of a given-up refresh is no answer: an answer that came
+	// before the give-up, or raced it, is the runtime's.
+	if k.abandoned && errors.Is(err, context.Canceled) {
 		err = &noAnswerError{k.retry}
 	}
 	k.abandoned = false
