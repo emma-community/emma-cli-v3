@@ -348,7 +348,9 @@ func TestExec_LastWriteFailsAfterTheEndOfAKill(t *testing.T) {
 			time.Sleep(50 * time.Millisecond) // the run has the end and waits for the write
 			w.fail(tc.err)
 			_, err := r.wait(t, h)
-			if !errors.As(err, new(*microvm.KilledError)) {
+			// The failure may still come before the end: a broken pipe then
+			// ends the run with its own error, as during the run.
+			if !errors.As(err, new(*microvm.KilledError)) && !(tc.warns == 0 && errors.Is(err, tc.err)) {
 				t.Fatalf("%T %v", err, err)
 			}
 			warns := h.warnings()
