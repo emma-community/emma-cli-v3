@@ -171,7 +171,7 @@ func (c *Client) Connect(ctx context.Context, microVMID string, lease time.Durat
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
 		if sb, err = c.connect(ctx, u, nil); err == nil {
 			sb.lease = defaultLease
-			c.warn(fmt.Sprintf("the runtime refused a microVM lifetime of %d s (%s); the microVM keeps the runtime's default lifetime, %d s", seconds, apiErr.Message, int(defaultLease/time.Second)))
+			c.warn(fmt.Sprintf("the runtime refused a microVM lifetime of %d s (%s); the CLI extends it by the runtime's default lifetime, %d s", seconds, apiErr.Message, int(defaultLease/time.Second)))
 		}
 	}
 	return sb, err

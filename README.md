@@ -284,8 +284,8 @@ While the command runs the CLI extends the microVM's lifetime (its
 `timeoutSeconds`, 5 minutes when unset) every half lifetime, so a long
 command is not paused under it; a failed extension is tried again an eighth
 of the lifetime later, never more than 15 s later, while the last one granted
-lasts. When the runtime refuses the lifetime the connect asks for, the
-microVM keeps the runtime's default, 5 minutes, and the CLI extends it by that.
+lasts. When the runtime refuses the lifetime the connect asks for, the CLI
+counts on the runtime's default, 5 minutes, and extends the microVM by that.
 When the runtime refuses an extension the command keeps running and the CLI
 warns once per cause ("Warning: ..." on stderr; under `-o json`/`-o yaml` in
 the document's `warnings`, or in `details.warnings` of the error document
@@ -300,7 +300,8 @@ command may still be running. Only the command is signalled: child processes it 
 may still run. When its end is not seen 2 s after SIGKILL the exit is 5: the
 command may still be running. When the CLI cannot write the command's output
 (a full disk, say) it terminates the command the same way and exits 5
-`OUTCOME_UNKNOWN` with the write error; a write that fails while the command
+`OUTCOME_UNKNOWN` with the write error: the command may still be running or
+may have ended; a write that fails while the command
 is already being terminated (`--timeout`, Ctrl-C) keeps that exit and warns
 that the output is cut short. A closed pipe (`| head`) ends the CLI
 by SIGPIPE as for any program, and then no signal is sent: the command in the

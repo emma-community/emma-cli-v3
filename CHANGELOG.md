@@ -60,11 +60,12 @@ Behaviour changes:
   microVM by the runtime's default, 5 minutes.
 - `emma microvm exec`: when the CLI cannot write the command's output (other
   than a closed pipe) it terminates the command and exits 5
-  `OUTCOME_UNKNOWN` naming the write error; before, it exited 1 and the
-  command ran on. A write that fails while the command is already being
-  terminated (`--timeout`, Ctrl-C) keeps that exit (4, 130, 143) and warns
-  that the output is cut short. A closed pipe still ends the CLI by SIGPIPE,
-  with no signal to the command.
+  `OUTCOME_UNKNOWN` naming the write error (the command may still be
+  running or may have ended); before, it exited 1 and the command ran
+  on. A write that fails while the command is already being terminated
+  (`--timeout`, Ctrl-C) keeps that exit (4, 130, 143) and warns that the
+  output is cut short. A closed pipe still ends the CLI by SIGPIPE, with no
+  signal to the command.
 - `emma microvm exec --timeout D` is new: it terminates the command after D
   (SIGTERM, then SIGKILL 5 s later) and exits 4 `TIMEOUT` with
   `details.killed` and `details.status`; the document keeps the output.

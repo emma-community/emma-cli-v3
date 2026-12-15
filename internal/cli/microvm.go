@@ -67,8 +67,9 @@ details.killed). Ctrl-C or SIGTERM terminates it the same way: exit 130 or
 143 (INTERRUPTED, details.killed); a second one ends the CLI at once, with no
 document, and the command may still run. Child processes of the command may
 still run. When the command's end is not seen after SIGKILL, the exit is 5:
-it may still be running. An output write that fails terminates the command
-too: exit 5; one that fails while the command is already being terminated
+it may still be running. An output write that fails makes the CLI terminate
+the command the same way: exit 5, the command may still be running or may
+have ended; one that fails while the command is already being terminated
 keeps that exit and warns that the output is cut short. A closed pipe
 (| head) ends the CLI by SIGPIPE: no signal is sent, the command runs on.
 Needs READ on the instance and the microVM settings (emma microvm --help).`,
