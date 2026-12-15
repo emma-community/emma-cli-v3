@@ -118,9 +118,15 @@ func (f *File) PriceLines() []emma.PriceLine {
 		if attrs != nil {
 			line.Attributes = &attrs
 		}
+		// A quote names what a line is attached to in parents, and only its
+		// configurations in links: the broker refuses a link to a line or an
+		// instance there.
 		var parents []broker.PriceRequestParent
+		var configs []broker.PriceRequest_Products_Links_Item
 		for _, k := range l.Links {
 			switch {
+			case k.CounterpartConfigurationID != "":
+				configs = append(configs, k.priceLink())
 			case k.CounterpartEphemeralID != "":
 				id := uuid.MustParse(k.CounterpartEphemeralID)
 				parents = append(parents, broker.PriceRequestParent{ParentEphemeralId: &id})
@@ -132,11 +138,29 @@ func (f *File) PriceLines() []emma.PriceLine {
 		if parents != nil {
 			line.Parents = &parents
 		}
+		if configs != nil {
+			line.Links = &configs
+		}
 		if l.Quantity > 1 {
 			q := l.Quantity
 			line.Quantity = &q
 		}
 		out = append(out, line)
+	}
+	return out
+}
+
+// priceLink is configuration link l as a quote line's link.
+func (l Link) priceLink() broker.PriceRequest_Products_Links_Item {
+	out := broker.PriceRequest_Products_Links_Item{
+		Side:                       broker.LinkSide(l.Side),
+		CounterpartConfigurationId: uuid.MustParse(l.CounterpartConfigurationID),
+		Configuration:              l.Configuration,
+		LinkAttributes:             l.LinkAttributes,
+	}
+	if l.CounterpartProductKey != "" {
+		key := l.CounterpartProductKey
+		out.CounterpartProductKey = &key
 	}
 	return out
 }
