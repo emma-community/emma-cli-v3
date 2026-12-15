@@ -114,6 +114,12 @@ const startDeadlineSlack = 3 * time.Second
 // opts.Timeout ends the command: SIGTERM, then SIGKILL after [KillGrace]; its
 // end is then a [KilledError], or an [UnkilledError] when the CLI did not
 // see it end.
+//
+// A reader that does not keep up sets the pace of the command's output, but
+// holds off neither the end of opts.Timeout, a cancel nor the lifetime
+// extensions. During a kill, output that comes while the reader is still
+// busy is dropped with a warning; Exec may then return while that last write
+// still runs, and the writers get no write after it.
 func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []string, stdout, stderr io.Writer, opts ExecOptions) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, &StreamError{Err: err}
@@ -125,7 +131,7 @@ func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []strin
 	base := fmt.Sprintf("https://%d-%s.%s", envdPort, sb.MicroVMID, domain)
 	r := &run{
 		c: c, client: processconnect.NewProcessClient(c.http(), base), tag: newTag(), stdout: stdout, stderr: stderr,
-		lease: newLeaseKeeper(c, sb.MicroVMID, sb.leaseOr(opts.Lease), sb.connectedAt(c.clock())), items: make(chan item), quit: make(chan struct{}),
+		lease: newLeaseKeeper(c, sb.MicroVMID, sb.leaseOr(opts.Lease), sb.connectedAt(c.clock())), items: make(chan item), written: make(chan error, 1), quit: make(chan struct{}),
 	}
 	if sb.EnvdAccessToken != nil {
 		r.token = *sb.EnvdAccessToken
@@ -178,7 +184,7 @@ type kill struct {
 }
 
 // run is one running command. Its loop is the only goroutine that touches
-// its state; receive only forwards the stream.
+// its state; receive only forwards the stream, and a write only writes.
 type run struct {
 	c      *Client
 	client processconnect.ProcessClient
@@ -189,8 +195,12 @@ type run struct {
 
 	cancel context.CancelFunc
 	items  chan item
-	quit   chan struct{}
-	wg     sync.WaitGroup
+	// written takes the result of the write under way; writing is one
+	// under way. A write that outlives the run ends into its buffer.
+	written chan error
+	writing bool
+	quit    chan struct{}
+	wg      sync.WaitGroup
 
 	started bool
 	lease   *leaseKeeper
@@ -202,6 +212,10 @@ type run struct {
 	// it is dropped.
 	writeErr error
 }
+
+// errBehind is output that came during a kill while the reader was still
+// busy with the output before it.
+var errBehind = errors.New("the reader fell behind while the command was being terminated")
 
 func (r *run) authorize(h http.Header) {
 	if r.token != "" {
@@ -241,8 +255,12 @@ func (r *run) loop(ctx context.Context) (*Result, error) {
 	for {
 		var err error
 		select {
-		case it := <-r.items:
+		case it := <-r.next():
 			if res, done, err := r.take(ctx, it); done {
+				return res, err
+			}
+		case werr := <-r.written:
+			if res, done, err := r.wrote(werr); done {
 				return res, err
 			}
 		case <-cancelled:
@@ -283,6 +301,16 @@ func (r *run) loop(ctx context.Context) (*Result, error) {
 	}
 }
 
+// next is the stream while the run reads it: not while the reader is busy,
+// so that the stream waits for it, unless a kill is under way, which output
+// must not hold off.
+func (r *run) next() <-chan item {
+	if r.writing && r.kill == nil {
+		return nil
+	}
+	return r.items
+}
+
 // offered takes the item the stream already offers, if any. A kill timer
 // that fired while a signal call blocked the loop counts only after it: an
 // end that is already there wins over it. Only that one item: a command that
@@ -319,24 +347,81 @@ func (r *run) take(ctx context.Context, it item) (res *Result, done bool, err er
 		r.lease.arm()
 	}
 	r.started = true
-	if r.kill == nil {
-		stop(r.silence)
-		r.silence = r.c.clock().NewTimer(silenceAfter(r.lease.cadence))
-	}
-	switch {
-	case it.ev.GetData() != nil && r.writeErr == nil:
-		if err := write(it.ev.GetData(), r.stdout, r.stderr); err != nil {
-			return r.writeFailed(err)
-		}
-	case it.ev.GetEnd() != nil:
-		end := it.ev.GetEnd()
+	if end := it.ev.GetEnd(); end != nil {
 		res := &Result{ExitCode: int(end.GetExitCode()), Exited: end.GetExited(), Status: end.GetStatus(), Error: end.GetError()}
 		if r.kill != nil && r.kill.accepted {
 			return nil, true, &KilledError{Reason: r.kill.reason, Result: res}
 		}
 		return res, true, nil
 	}
+	if d := it.ev.GetData(); d != nil {
+		if res, done, err := r.output(d); done {
+			return res, done, err
+		}
+	}
+	r.watch()
 	return nil, false, nil
+}
+
+// output hands d to a write of its own. Output that comes while the reader
+// is still busy, which the run reads only during a kill, is dropped with
+// all the output after it.
+func (r *run) output(d *process.ProcessEvent_DataEvent) (*Result, bool, error) {
+	if r.writing {
+		// Only during a kill: the reader gets writeSettle to take the last
+		// write before it is given up on.
+		if res, done, err := r.settle(); done {
+			return res, done, err
+		}
+	}
+	// Output after a failed or cut write is dropped.
+	switch {
+	case r.writing && r.writeErr == nil:
+		r.cutShort(errBehind)
+	case r.writeErr == nil:
+		r.writing = true
+		go func() { r.written <- write(d, r.stdout, r.stderr) }()
+	}
+	return nil, false, nil
+}
+
+// writeSettle is how long the run waits for a write under way when it cannot
+// go on without it: enough for a write that only waits to be scheduled, too
+// little for a stalled reader to hold off the kill.
+const writeSettle = 200 * time.Millisecond
+
+// settle gives the write under way writeSettle to end, and takes its end as
+// the loop does.
+func (r *run) settle() (*Result, bool, error) {
+	t := time.NewTimer(writeSettle)
+	defer t.Stop()
+	select {
+	case err := <-r.written:
+		return r.wrote(err)
+	case <-t.C:
+		return nil, false, nil
+	}
+}
+
+// wrote takes the end of a write: the watchdog counts again from here.
+func (r *run) wrote(err error) (*Result, bool, error) {
+	r.writing = false
+	r.watch()
+	if err != nil {
+		return r.writeFailed(err)
+	}
+	return nil, false, nil
+}
+
+// watch counts the agent's silence from now on. Not during a kill, whose own
+// waits bound it, nor while the reader is busy: the run does not read the
+// stream then, and the silence is not the agent's.
+func (r *run) watch() {
+	stop(r.silence)
+	r.silence = nil
+	if r.kill == nil && !r.writing {
+		r.silence = r.c.clock().NewTimer(silenceAfter(r.lease.cadence))
+	}
 }
 
 // writeFailed ends the command whose output could not be written. A kill
@@ -346,15 +431,21 @@ func (r *run) writeFailed(err error) (*Result, bool, error) {
 	if errors.Is(err, syscall.EPIPE) {
 		return nil, true, err
 	}
-	r.writeErr = err
 	if r.kill != nil {
-		r.c.warn(fmt.Sprintf("could not write the command's output (%v); the output is cut short", err))
+		r.cutShort(err)
 		return nil, false, nil
 	}
+	r.writeErr = err
 	if err := r.end(KilledByOutput); err != nil {
 		return nil, true, err
 	}
 	return nil, false, nil
+}
+
+// cutShort drops the output from err on, with a warning.
+func (r *run) cutShort(err error) {
+	r.writeErr = err
+	r.c.warn(fmt.Sprintf("could not write the command's output (%v); the output is cut short", err))
 }
 
 // end starts to end the command for reason: SIGTERM now, SIGKILL after the
@@ -397,6 +488,17 @@ func (r *run) signal(sig process.Signal, within time.Duration) {
 // close stops every timer and the refreshes, ends the stream and waits for
 // its receiver to close it.
 func (r *run) close() {
+	if r.writing && r.writeErr == nil {
+		// The last write is ordered before the return, unless the reader
+		// stalls: then it ends into the buffer of written.
+		t := time.NewTimer(writeSettle)
+		select {
+		case err := <-r.written:
+			_ = err // the run is over: a failure of its last write has no one to tell
+		case <-t.C:
+		}
+		t.Stop()
+	}
 	for _, t := range []Timer{r.deadline, r.silence, r.grace, r.confirm} {
 		stop(t)
 	}

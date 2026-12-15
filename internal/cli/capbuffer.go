@@ -2,14 +2,18 @@ package cli
 
 import (
 	"bytes"
+	"sync"
 	"unicode/utf8"
 )
 
 // cappedBuffer keeps the first limit bytes written to it and drops the rest
 // without an error, so the writer (a command's output stream) is never
 // stopped. A cut inside a UTF-8 character backs off to its start, so the
-// document does not end in a broken character. It is not safe for concurrent use: one stream writes to one buffer.
+// document does not end in a broken character. One stream writes to one
+// buffer; it is read while a last write may still run (an exec that was
+// terminated returns without waiting for a stalled write), so it locks.
 type cappedBuffer struct {
+	mu        sync.Mutex
 	buf       bytes.Buffer
 	limit     int64
 	truncated bool
@@ -20,6 +24,8 @@ func newCappedBuffer(limit int64) *cappedBuffer { return &cappedBuffer{limit: li
 // Write keeps what fits and always reports all of p as written. Nothing is
 // kept after a cut.
 func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	n := len(p)
 	if b.truncated {
 		return n, nil
@@ -49,8 +55,16 @@ func runeStart(p []byte) int {
 	return len(p)
 }
 
-// Bytes returns what was kept.
-func (b *cappedBuffer) Bytes() []byte { return b.buf.Bytes() }
+// Bytes returns a copy of what was kept.
+func (b *cappedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return bytes.Clone(b.buf.Bytes())
+}
 
 // Truncated reports whether bytes past the limit were dropped.
-func (b *cappedBuffer) Truncated() bool { return b.truncated }
+func (b *cappedBuffer) Truncated() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.truncated
+}

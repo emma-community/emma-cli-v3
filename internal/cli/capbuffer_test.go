@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"sync"
 	"testing"
 )
 
@@ -74,5 +75,30 @@ func TestCappedBuffer_LargeCap(t *testing.T) {
 	}
 	if len(b.Bytes()) != limit || !b.Truncated() {
 		t.Errorf("kept %d bytes, truncated=%v", len(b.Bytes()), b.Truncated())
+	}
+}
+
+// A buffer is read while a last write may still run: an exec that was
+// terminated does not wait for a stalled write. Run with -race.
+func TestCappedBuffer_ReadDuringAWrite(t *testing.T) {
+	b := newCappedBuffer(1 << 10)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 100 {
+			_, _ = b.Write([]byte("output"))
+		}
+	}()
+	for range 100 {
+		got := b.Bytes()
+		if len(got)%len("output") != 0 {
+			t.Fatalf("read %q mid-write", got)
+		}
+		_ = b.Truncated()
+	}
+	wg.Wait()
+	if len(b.Bytes()) != 600 {
+		t.Errorf("%d bytes kept", len(b.Bytes()))
 	}
 }

@@ -64,7 +64,10 @@ Behaviour changes:
   running or may have ended); before, it exited 1 and the command ran
   on. A write that fails while the command is already being terminated
   (`--timeout`, Ctrl-C) keeps that exit (4, 130, 143) and warns that the
-  output is cut short. A closed pipe still ends the CLI by SIGPIPE, with no
+  output is cut short. A stalled output reader (a pager nobody scrolls) no
+  longer holds off `--timeout`, Ctrl-C or the lifetime extensions; output
+  that arrives while the command is being terminated and the reader is still
+  busy is cut short with a warning. A closed pipe still ends the CLI by SIGPIPE, with no
   signal to the command.
 - `emma microvm exec --timeout D` is new: it terminates the command after D
   (SIGTERM, then SIGKILL 5 s later) and exits 4 `TIMEOUT` with
