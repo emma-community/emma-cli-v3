@@ -2,10 +2,8 @@ package cli
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 
@@ -248,34 +246,9 @@ func TestMicroVMExec_BrokenAfterStart(t *testing.T) {
 	if r.code != exitcode.Unknown {
 		t.Fatalf("code %d: %s", r.code, r.err)
 	}
-	if e := decode(t, r.err); e["code"] != exitcode.CodeOutcomeUnknown || strings.Contains(e["error"].(string), "retrying is safe") {
+	if e := decode(t, r.err); e["code"] != exitcode.CodeOutcomeUnknown || strings.Contains(e["error"].(string), "retrying is safe") ||
+		!strings.Contains(e["error"].(string), "the microVM may have paused") {
 		t.Errorf("stderr %v", e)
-	}
-}
-
-func TestMicroVMExec_Interrupted(t *testing.T) {
-	// Ctrl-C while the command runs: it may still be running, exit 5.
-	h, _, rt := microVMHarness(t)
-	rt.Stream(testutil.Run([]byte("working"), nil, 0)[:2], nil)
-	started := rt.Hold()
-	ctx, cancel := context.WithCancelCause(context.Background())
-	h.ctx = ctx
-	go func() {
-		<-started
-		cancel(&signalCause{sig: os.Interrupt})
-	}()
-	r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make")
-	if r.code != exitcode.Unknown || !strings.Contains(r.err, "may still be running") {
-		t.Errorf("after start: code %d, stderr %s", r.code, r.err)
-	}
-
-	// Ctrl-C before anything ran: nothing to clean up, exit 130.
-	h, _, _ = microVMHarness(t)
-	ctx, cancel = context.WithCancelCause(context.Background())
-	cancel(&signalCause{sig: os.Interrupt})
-	h.ctx = ctx
-	if r := h.run("microvm", "exec", microVMInstance, "--", "make"); r.code != exitcode.InterruptedSIGINT {
-		t.Errorf("before start: code %d, stderr %s", r.code, r.err)
 	}
 }
 

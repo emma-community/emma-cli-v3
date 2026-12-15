@@ -22,6 +22,7 @@ import (
 	"github.com/emma-community/emma-cli-v3/internal/completion"
 	"github.com/emma-community/emma-cli-v3/internal/config"
 	"github.com/emma-community/emma-cli-v3/internal/exitcode"
+	"github.com/emma-community/emma-cli-v3/internal/microvm"
 	"github.com/emma-community/emma-cli-v3/internal/output"
 )
 
@@ -44,6 +45,8 @@ type App struct {
 	settleWindow time.Duration
 	// now, when set, replaces the clock an age is measured with (tests).
 	now func() time.Time
+	// timers, when set, makes the timers of emma microvm exec (tests).
+	timers microvm.Clock
 
 	configFlag  string
 	contextFlag string

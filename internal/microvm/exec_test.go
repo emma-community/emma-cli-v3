@@ -1,0 +1,594 @@
+package microvm_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+
+	"github.com/emma-community/emma-cli-v3/internal/microvm"
+	"github.com/emma-community/emma-cli-v3/internal/microvm/envd/process"
+	"github.com/emma-community/emma-cli-v3/internal/testutil"
+)
+
+// The lease of these tests: 120 s, refreshed every 60 s; the agent counts as
+// gone after 270 s (3 × max(60 s, 90 s)) without an event.
+const (
+	lease   = 120 * time.Second
+	cadence = 60 * time.Second
+	silence = 270 * time.Second
+)
+
+// execHarness runs Exec on the fake runtime with a fake clock.
+type execHarness struct {
+	c  *microvm.Client
+	rt *testutil.MicroVMRuntime
+	fc *testutil.FakeClock
+
+	mu    sync.Mutex
+	warns []string
+}
+
+func newExecHarness(t *testing.T) *execHarness {
+	t.Helper()
+	c, rt := newClient(t)
+	h := &execHarness{c: c, rt: rt, fc: testutil.NewFakeClock()}
+	rt.UseClock(h.fc)
+	c.Clock = h.fc
+	c.Warn = func(msg string) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.warns = append(h.warns, msg)
+	}
+	return h
+}
+
+func (h *execHarness) warnings() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.warns...)
+}
+
+// hold makes the command send a keepalive and then run until it is signalled,
+// pushed an end or broken.
+func (h *execHarness) hold() {
+	h.rt.Stream([]*process.ProcessEvent{testutil.KeepAlive()}, nil)
+	h.rt.Hold()
+}
+
+type execRun struct {
+	done chan struct{}
+	out  bytes.Buffer
+	res  *microvm.Result
+	err  error
+}
+
+// start runs Exec in the background.
+func (h *execHarness) start(ctx context.Context, opts microvm.ExecOptions) *execRun {
+	r := &execRun{done: make(chan struct{})}
+	token := testutil.MicroVMAccessToken
+	go func() {
+		defer close(r.done)
+		r.res, r.err = h.c.Exec(ctx, &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "make", nil, &r.out, &r.out, opts)
+	}()
+	return r
+}
+
+// wait waits for Exec to return; once it has, the lease timers must be gone.
+func (r *execRun) wait(t *testing.T, h *execHarness) (*microvm.Result, error) {
+	t.Helper()
+	select {
+	case <-r.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Exec did not return")
+	}
+	if n := h.fc.Pending(); n != 0 {
+		t.Errorf("%d timers still armed after Exec returned", n)
+	}
+	return r.res, r.err
+}
+
+func (r *execRun) returned() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func eventually(t *testing.T, cond func() bool, what string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("waited 5 s for " + what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func end(code int32, exited bool, status string) *process.ProcessEvent {
+	return &process.ProcessEvent{Event: &process.ProcessEvent_End{End: &process.ProcessEvent_EndEvent{ExitCode: code, Exited: exited, Status: status}}}
+}
+
+func status(code int) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+}
+
+func (h *execHarness) tag(t *testing.T) string {
+	t.Helper()
+	starts := h.rt.Starts()
+	if len(starts) != 1 || starts[0].GetTag() == "" {
+		t.Fatalf("starts %v: want one with a tag", starts)
+	}
+	return starts[0].GetTag()
+}
+
+// tick fires the n-th refresh and waits for it to reach the runtime.
+func (h *execHarness) tick(t *testing.T, n int) {
+	t.Helper()
+	h.fc.AwaitCreated(t, cadence, n)
+	h.fc.AwaitTimer(t, cadence)
+	h.fc.Advance(cadence)
+	eventually(t, func() bool { return len(h.rt.Refreshes()) >= n }, "the refresh")
+}
+
+func TestConnect_SendsTheLease(t *testing.T) {
+	c, rt := newClient(t)
+	for _, l := range []time.Duration{lease, 0} {
+		if _, err := c.Connect(context.Background(), testutil.MicroVMID, l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := rt.ConnectBodies(); len(got) != 2 || got[0] != `{"timeout":120}` || got[1] != `{"timeout":300}` {
+		t.Errorf("connect bodies %q", got)
+	}
+}
+
+// A runtime that refuses the lifetime in the body still connects, with its
+// default lifetime, and says so.
+func TestConnect_LeaseRefusedRetriesWithoutBody(t *testing.T) {
+	c, rt := newClient(t)
+	var warns []string
+	c.Warn = func(msg string) { warns = append(warns, msg) }
+	rt.OnConnect(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength > 0 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":400,"message":"timeout out of range"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"sandboxID":"` + testutil.MicroVMID + `","envdAccessToken":"t"}`))
+	})
+	vm, err := c.Connect(context.Background(), testutil.MicroVMID, lease)
+	if err != nil || vm.MicroVMID != testutil.MicroVMID {
+		t.Fatalf("vm %+v, err %v", vm, err)
+	}
+	if got := rt.ConnectBodies(); len(got) != 2 || got[0] != `{"timeout":120}` || got[1] != "" {
+		t.Errorf("connect bodies %q", got)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], "lifetime") || !strings.Contains(warns[0], "timeout out of range") {
+		t.Errorf("warnings %q", warns)
+	}
+
+	// A 400 without a body is the runtime's answer, not retried.
+	rt.OnConnect(status(http.StatusBadRequest))
+	if _, err := c.Connect(context.Background(), testutil.MicroVMID, lease); err == nil {
+		t.Error("a 400 to the retry is an error")
+	}
+	if got := len(rt.ConnectBodies()); got != 4 {
+		t.Errorf("%d connect calls, want 4: one retry per connect", got)
+	}
+}
+
+// While the command runs, the CLI extends the lease every half lease, from
+// the first event on, with the API key; it stops at the end.
+func TestExec_RefreshesWhileRunning(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	h.tick(t, 1)
+	h.tick(t, 2)
+	refs := h.rt.Refreshes()
+	if refs[0].Duration != 120 || refs[0].Key != testutil.MicroVMAPIKey || refs[1].At.Sub(refs[0].At) != cadence {
+		t.Errorf("refreshes %+v", refs)
+	}
+	h.rt.Push(end(0, true, "exit status 0"))
+	res, err := r.wait(t, h)
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if len(h.rt.Signals()) != 0 || len(h.warnings()) != 0 {
+		t.Errorf("signals %v, warnings %q", h.rt.Signals(), h.warnings())
+	}
+	h.fc.Advance(time.Hour)
+	if got := len(h.rt.Refreshes()); got != 2 {
+		t.Errorf("%d refreshes after the end", got)
+	}
+}
+
+// No lease timer runs before the agent's first event, nor after the end.
+func TestExec_NoLeaseBeforeTheFirstEventOrAfterTheEnd(t *testing.T) {
+	h := newExecHarness(t)
+	h.rt.Stream(nil, nil)
+	started := h.rt.Hold()
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	<-started
+	eventually(t, func() bool { return len(h.rt.Starts()) == 1 }, "the start")
+	time.Sleep(20 * time.Millisecond)
+	if n := h.fc.Pending(); n != 0 {
+		t.Fatalf("%d timers armed before the first event", n)
+	}
+	h.rt.Push(testutil.KeepAlive())
+	h.fc.AwaitTimer(t, cadence)
+	h.rt.Push(end(0, true, "exit status 0"))
+	if _, err := r.wait(t, h); err != nil {
+		t.Fatal(err)
+	}
+	h.fc.Advance(time.Hour)
+	if got := len(h.rt.Refreshes()); got != 0 {
+		t.Errorf("%d refreshes", got)
+	}
+}
+
+// A refused refresh never ends the command: one warning per cause, and the
+// next tick tries again.
+func TestExec_RefusedRefreshNeverKills(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	answers := make(chan int, 3)
+	answers <- http.StatusInternalServerError
+	answers <- http.StatusInternalServerError
+	answers <- http.StatusTooManyRequests
+	h.rt.OnRefresh(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(<-answers) })
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	h.tick(t, 1)
+	h.tick(t, 2)
+	h.tick(t, 3)
+	eventually(t, func() bool { return len(h.warnings()) == 2 }, "two warnings")
+	h.rt.Push(end(0, true, "exit status 0"))
+	res, err := r.wait(t, h)
+	if err != nil || res.ExitCode != 0 || len(h.rt.Signals()) != 0 {
+		t.Fatalf("res %+v, err %v, signals %v", res, err, h.rt.Signals())
+	}
+	w := h.warnings()
+	if !strings.Contains(w[0], "refused to extend the microVM lifetime") || !strings.Contains(w[0], "500") || !strings.Contains(w[1], "429") ||
+		!strings.Contains(w[0], "keeps running") {
+		t.Errorf("warnings %q", w)
+	}
+}
+
+// A refresh that hangs does not hold the end of the command, and is
+// cancelled when Exec returns.
+func TestExec_HungRefreshDoesNotHoldTheEnd(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	cancelled := make(chan struct{})
+	h.rt.OnRefresh(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+			close(cancelled)
+		case <-time.After(10 * time.Second):
+		}
+	})
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	h.tick(t, 1)
+	h.rt.Push(end(0, true, "exit status 0"))
+	if _, err := r.wait(t, h); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hung refresh was not cancelled")
+	}
+}
+
+// A stream that breaks after the runtime refused a refresh names that refusal;
+// without one it has no lease cause.
+func TestExec_PausedMidRun(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.OnRefresh(status(http.StatusConflict))
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	h.tick(t, 1)
+	eventually(t, func() bool { return len(h.warnings()) == 1 }, "the warning")
+	h.rt.Break(connect.NewError(connect.CodeUnavailable, errors.New("paused")))
+	_, err := r.wait(t, h)
+	var se *microvm.StreamError
+	if !errors.As(err, &se) || se.Lease == nil || !strings.Contains(se.Lease.Error(), "409") {
+		t.Fatalf("%T %v", err, err)
+	}
+
+	h = newExecHarness(t)
+	h.hold()
+	r = h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	h.fc.AwaitTimer(t, cadence)
+	h.rt.Break(connect.NewError(connect.CodeUnavailable, errors.New("paused")))
+	if _, err = r.wait(t, h); !errors.As(err, &se) || se.Lease != nil {
+		t.Fatalf("%T %v", err, err)
+	}
+}
+
+// Two refreshes in a row that say the microVM is not running end the wait,
+// without a signal: the outcome is unknown.
+func TestExec_WatchdogAbandonsANotRunningVM(t *testing.T) {
+	for _, code := range []int{http.StatusNotFound, http.StatusConflict} {
+		h := newExecHarness(t)
+		h.hold()
+		h.rt.OnRefresh(status(code))
+		r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+		h.tick(t, 1)
+		h.tick(t, 2)
+		_, err := r.wait(t, h)
+		var se *microvm.StreamError
+		if !errors.As(err, &se) || se.Lease == nil || len(h.rt.Signals()) != 0 {
+			t.Fatalf("%d: %T %v, signals %v", code, err, err, h.rt.Signals())
+		}
+	}
+}
+
+// An agent that sends nothing, not even a keepalive, for 3 × max(cadence,
+// 90 s) is given up: the outcome is unknown, nothing is signalled.
+func TestExec_WatchdogSilence(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	h.fc.AwaitTimer(t, silence)
+	h.fc.Advance(silence - time.Second)
+	h.rt.Push(testutil.KeepAlive()) // an event re-arms the watchdog
+	h.fc.AwaitCreated(t, silence, 2)
+	h.fc.Advance(time.Second)
+	time.Sleep(20 * time.Millisecond)
+	if r.returned() {
+		t.Fatal("gave up although the agent spoke")
+	}
+	h.fc.AwaitTimer(t, silence)
+	h.fc.Advance(silence)
+	_, err := r.wait(t, h)
+	var se *microvm.StreamError
+	if !errors.As(err, &se) || !strings.Contains(err.Error(), "4m30s") || len(h.rt.Signals()) != 0 {
+		t.Fatalf("%T %v, signals %v", err, err, h.rt.Signals())
+	}
+}
+
+// Without --timeout nothing is signalled and no Connect-Timeout-Ms is sent;
+// every start carries a tag.
+func TestExec_NoTimeoutNoSignalNoHeader(t *testing.T) {
+	h := newExecHarness(t)
+	res, err := h.start(context.Background(), microvm.ExecOptions{}).wait(t, h)
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	h.tag(t)
+	if got := h.rt.StartTimeouts(); len(got) != 1 || got[0] != "" || len(h.rt.Signals()) != 0 {
+		t.Errorf("timeouts %q, signals %v", got, h.rt.Signals())
+	}
+}
+
+// --timeout sends SIGTERM by the start's tag; the command's end is a
+// KilledError. The deadline of the start leaves room for the kill.
+func TestExec_TimeoutKills(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.fc.AwaitTimer(t, time.Second)
+	h.fc.Advance(time.Second)
+	_, err := r.wait(t, h)
+	var killed *microvm.KilledError
+	if !errors.As(err, &killed) || killed.Reason != microvm.KilledByTimeout || killed.Result.Status != "signal: terminated" || killed.Result.Exited {
+		t.Fatalf("%T %v", err, err)
+	}
+	if got := h.rt.Signals(); len(got) != 1 || got[0] != (testutil.SignalRecord{Tag: h.tag(t), Signal: process.Signal_SIGNAL_SIGTERM}) {
+		t.Errorf("signals %v", got)
+	}
+	if got := h.rt.StartTimeouts(); len(got) != 1 || got[0] != "11000" {
+		t.Errorf("Connect-Timeout-Ms %q, want 11000 (1 s + 5 s + 2 s + 3 s)", got)
+	}
+}
+
+// A command that ignores SIGTERM gets SIGKILL after the grace period.
+func TestExec_SIGTERMIgnoredThenSIGKILL(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM)
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.fc.AwaitTimer(t, time.Second)
+	h.fc.Advance(time.Second)
+	h.fc.AwaitTimer(t, microvm.KillGrace)
+	h.fc.Advance(microvm.KillGrace)
+	_, err := r.wait(t, h)
+	var killed *microvm.KilledError
+	if !errors.As(err, &killed) || killed.Result.Status != "signal: killed" {
+		t.Fatalf("%T %v", err, err)
+	}
+	if got := h.rt.Signals(); len(got) != 2 || got[0].Signal != process.Signal_SIGNAL_SIGTERM || got[1].Signal != process.Signal_SIGNAL_SIGKILL {
+		t.Errorf("signals %v", got)
+	}
+}
+
+// A command that ends by itself after SIGTERM (it handled the signal) is
+// still a killed command, with its own exit.
+func TestExec_HandledSIGTERMIsKilled(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM)
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.fc.AwaitTimer(t, time.Second)
+	h.fc.Advance(time.Second)
+	eventually(t, func() bool { return len(h.rt.Signals()) == 1 }, "SIGTERM")
+	h.rt.Push(end(143, true, "exit status 143"))
+	_, err := r.wait(t, h)
+	var killed *microvm.KilledError
+	if !errors.As(err, &killed) || killed.Result.ExitCode != 143 || !killed.Result.Exited {
+		t.Fatalf("%T %v", err, err)
+	}
+}
+
+// A command that ends neither on SIGTERM nor SIGKILL may still run.
+func TestExec_KillNotConfirmed(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM, process.Signal_SIGNAL_SIGKILL)
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.fc.AwaitTimer(t, time.Second)
+	h.fc.Advance(time.Second)
+	h.fc.AwaitTimer(t, microvm.KillGrace)
+	h.fc.Advance(microvm.KillGrace)
+	h.fc.AwaitTimer(t, microvm.KillConfirm)
+	h.fc.Advance(microvm.KillConfirm)
+	_, err := r.wait(t, h)
+	var unkilled *microvm.UnkilledError
+	if !errors.As(err, &unkilled) || !unkilled.Signalled || unkilled.Reason != microvm.KilledByTimeout || !strings.Contains(err.Error(), "may still be running") {
+		t.Fatalf("%T %v", err, err)
+	}
+	if got := len(h.rt.Signals()); got != 2 {
+		t.Errorf("%d signals", got)
+	}
+}
+
+// A signal the agent refuses is not a signal sent: after both fail, the
+// command may still run.
+func TestExec_SignalSendFails(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.FailSignals(connect.NewError(connect.CodeUnavailable, errors.New("agent busy")))
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.fc.AwaitTimer(t, time.Second)
+	h.fc.Advance(time.Second)
+	h.fc.AwaitTimer(t, microvm.KillGrace)
+	h.fc.Advance(microvm.KillGrace)
+	h.fc.AwaitTimer(t, microvm.KillConfirm)
+	h.fc.Advance(microvm.KillConfirm)
+	_, err := r.wait(t, h)
+	var unkilled *microvm.UnkilledError
+	if !errors.As(err, &unkilled) || unkilled.Signalled || !strings.Contains(err.Error(), "agent busy") {
+		t.Fatalf("%T %v", err, err)
+	}
+	if got := len(h.rt.Signals()); got != 2 {
+		t.Errorf("%d signals", got)
+	}
+}
+
+// A command that ended by itself just as the signal went out (the agent
+// answers NotFound) keeps its own result.
+func TestExec_SignalAfterNaturalEnd(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.FailSignals(connect.NewError(connect.CodeNotFound, errors.New("process not found")))
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.fc.AwaitTimer(t, time.Second)
+	h.fc.Advance(time.Second)
+	eventually(t, func() bool { return len(h.rt.Signals()) == 1 }, "SIGTERM")
+	h.rt.Push(end(0, true, "exit status 0"))
+	res, err := r.wait(t, h)
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+}
+
+// The first reason to kill wins: a cancel during the grace of a timeout
+// sends nothing more and keeps the timeout.
+func TestExec_FirstKillReasonWins(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := h.start(ctx, microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.fc.AwaitTimer(t, time.Second)
+	h.fc.Advance(time.Second)
+	h.fc.AwaitTimer(t, microvm.KillGrace)
+	cancel()
+	time.Sleep(20 * time.Millisecond)
+	h.fc.Advance(microvm.KillGrace)
+	_, err := r.wait(t, h)
+	var killed *microvm.KilledError
+	if !errors.As(err, &killed) || killed.Reason != microvm.KilledByTimeout {
+		t.Fatalf("%T %v", err, err)
+	}
+	if got := h.rt.Signals(); len(got) != 2 || got[1].Signal != process.Signal_SIGNAL_SIGKILL {
+		t.Errorf("signals %v", got)
+	}
+}
+
+// After the runtime said the microVM is not running, a kill sends no signal:
+// the command may still run when the microVM resumes.
+func TestExec_NotRunningIsNotSignalled(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.OnRefresh(status(http.StatusConflict))
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: 90 * time.Second})
+	h.tick(t, 1)
+	eventually(t, func() bool { return len(h.warnings()) == 1 }, "the warning")
+	h.fc.Advance(30 * time.Second)
+	_, err := r.wait(t, h)
+	var unkilled *microvm.UnkilledError
+	if !errors.As(err, &unkilled) || unkilled.Signalled || !strings.Contains(err.Error(), "paused") || len(h.rt.Signals()) != 0 {
+		t.Fatalf("%T %v, signals %v", err, err, h.rt.Signals())
+	}
+}
+
+// A cancel (Ctrl-C, SIGTERM) before the agent's first event still signals
+// the command by its tag: the start may have run it.
+func TestExec_CancelBeforeTheFirstEvent(t *testing.T) {
+	h := newExecHarness(t)
+	h.rt.Stream(nil, nil)
+	started := h.rt.Hold()
+	ctx, cancel := context.WithCancel(context.Background())
+	r := h.start(ctx, microvm.ExecOptions{Lease: lease})
+	<-started
+	cancel()
+	_, err := r.wait(t, h)
+	var killed *microvm.KilledError
+	if !errors.As(err, &killed) || killed.Reason != microvm.KilledByCancel {
+		t.Fatalf("%T %v", err, err)
+	}
+	if got := h.rt.Signals(); len(got) != 1 || got[0].Tag != h.tag(t) {
+		t.Errorf("signals %v", got)
+	}
+}
+
+// A cancel of a running command whose end is never seen leaves it running.
+func TestExec_CancelNotConfirmed(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM, process.Signal_SIGNAL_SIGKILL)
+	ctx, cancel := context.WithCancel(context.Background())
+	r := h.start(ctx, microvm.ExecOptions{Lease: lease})
+	h.fc.AwaitTimer(t, cadence)
+	cancel()
+	h.fc.AwaitTimer(t, microvm.KillGrace)
+	h.fc.Advance(microvm.KillGrace)
+	h.fc.AwaitTimer(t, microvm.KillConfirm)
+	h.fc.Advance(microvm.KillConfirm)
+	_, err := r.wait(t, h)
+	var unkilled *microvm.UnkilledError
+	if !errors.As(err, &unkilled) || unkilled.Reason != microvm.KilledByCancel || !unkilled.Signalled {
+		t.Fatalf("%T %v", err, err)
+	}
+}
+
+// A stream that breaks during a kill leaves the command's fate unknown.
+func TestExec_StreamBrokenDuringKill(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM)
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.fc.AwaitTimer(t, time.Second)
+	h.fc.Advance(time.Second)
+	eventually(t, func() bool { return len(h.rt.Signals()) == 1 }, "SIGTERM")
+	h.rt.Break(connect.NewError(connect.CodeUnavailable, errors.New("gone")))
+	_, err := r.wait(t, h)
+	var unkilled *microvm.UnkilledError
+	if !errors.As(err, &unkilled) || !unkilled.Signalled || !strings.Contains(err.Error(), "gone") {
+		t.Fatalf("%T %v", err, err)
+	}
+}

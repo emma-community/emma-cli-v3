@@ -1,9 +1,12 @@
 package testutil
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -54,20 +58,60 @@ type MicroVMRuntime struct {
 	hosts       []string
 	keys        []string
 	tokens      []string
+	// connectBodies are the bodies of the connect calls; startTimeouts the
+	// Connect-Timeout-Ms header of each start, as it came over the wire.
+	connectBodies []string
+	startTimeouts []string
+	// refresh, when set, answers POST /sandboxes/{id}/refreshes (else 204).
+	refresh   http.HandlerFunc
+	refreshes []Refresh
+	clock     *FakeClock
+	// procs are the held commands by tag: a signal sent to one ends it.
+	procs   map[string]chan process.Signal
+	signals []SignalRecord
+	// ignore are the signals a held command ignores; signalErr fails every
+	// SendSignal.
+	ignore    map[process.Signal]bool
+	signalErr error
+	// push carries events (or an error that ends the stream) to a held command.
+	push chan any
+	// done is closed when the test ends: it ends the held commands, so that a
+	// failed test does not hang on its open streams.
+	done chan struct{}
+}
+
+// Refresh is a request to extend the microVM's lifetime.
+type Refresh struct {
+	// Duration is the "duration" of the body, in seconds; -1 when unreadable.
+	Duration int
+	Key      string
+	// At is the time of the runtime's FakeClock, when it has one.
+	At time.Time
+}
+
+// SignalRecord is a SendSignal the agent got.
+type SignalRecord struct {
+	Tag    string
+	Signal process.Signal
 }
 
 // NewMicroVMRuntime starts a fake runtime whose microVM MicroVMID prints
 // "ok\n" and exits 0; closed when t ends.
 func NewMicroVMRuntime(t testing.TB) *MicroVMRuntime {
 	t.Helper()
-	rt := &MicroVMRuntime{events: Run([]byte("ok\n"), nil, 0)}
+	rt := &MicroVMRuntime{events: Run([]byte("ok\n"), nil, 0), procs: map[string]chan process.Signal{},
+		ignore: map[process.Signal]bool{}, push: make(chan any, 16), done: make(chan struct{})}
 	envdPath, envd := processconnect.NewProcessHandler(fakeProcess{rt: rt})
 	mux := http.NewServeMux()
 	mux.Handle(envdPath, envd)
 	mux.HandleFunc("POST /v2/sandboxes/{id}/connect", rt.serveConnect)
+	mux.HandleFunc("POST /sandboxes/{id}/refreshes", rt.serveRefresh)
 	rt.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rt.mu.Lock()
 		rt.hosts = append(rt.hosts, r.Host)
+		if r.URL.Path == processconnect.ProcessStartProcedure {
+			rt.startTimeouts = append(rt.startTimeouts, r.Header.Get("Connect-Timeout-Ms"))
+		}
 		agent := rt.agent
 		rt.mu.Unlock()
 		if agent != nil && strings.HasPrefix(r.Host, fmt.Sprintf("%d-", envdPort)) {
@@ -77,6 +121,7 @@ func NewMicroVMRuntime(t testing.TB) *MicroVMRuntime {
 		mux.ServeHTTP(w, r)
 	}))
 	t.Cleanup(rt.Server.Close)
+	t.Cleanup(func() { close(rt.done) }) // runs first
 	return rt
 }
 
@@ -94,6 +139,11 @@ func Run(stdout, stderr []byte, code int32) []*process.ProcessEvent {
 	}
 	return append(evs, &process.ProcessEvent{Event: &process.ProcessEvent_End{End: &process.ProcessEvent_EndEvent{
 		ExitCode: code, Exited: true, Status: fmt.Sprintf("exit status %d", code)}}})
+}
+
+// KeepAlive is the event the agent sends while a command is silent.
+func KeepAlive() *process.ProcessEvent {
+	return &process.ProcessEvent{Event: &process.ProcessEvent_Keepalive{Keepalive: &process.ProcessEvent_KeepAlive{}}}
 }
 
 // OnConnect makes h answer the connect calls.
@@ -165,9 +215,100 @@ func (rt *MicroVMRuntime) Tokens() []string {
 	return append([]string(nil), rt.tokens...)
 }
 
+// OnRefresh makes h answer the refresh calls.
+func (rt *MicroVMRuntime) OnRefresh(h http.HandlerFunc) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.refresh = h
+}
+
+// UseClock stamps every refresh with the time of c.
+func (rt *MicroVMRuntime) UseClock(c *FakeClock) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.clock = c
+}
+
+// Refreshes are the refresh calls, in order.
+func (rt *MicroVMRuntime) Refreshes() []Refresh {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return append([]Refresh(nil), rt.refreshes...)
+}
+
+// ConnectBodies are the bodies of the connect calls, in order.
+func (rt *MicroVMRuntime) ConnectBodies() []string {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return append([]string(nil), rt.connectBodies...)
+}
+
+// StartTimeouts are the Connect-Timeout-Ms headers of the starts ("" when absent).
+func (rt *MicroVMRuntime) StartTimeouts() []string {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return append([]string(nil), rt.startTimeouts...)
+}
+
+// Signals are the SendSignal calls the agent got, in order.
+func (rt *MicroVMRuntime) Signals() []SignalRecord {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return append([]SignalRecord(nil), rt.signals...)
+}
+
+// Ignore makes a held command ignore the signals: SendSignal succeeds and
+// the command keeps running.
+func (rt *MicroVMRuntime) Ignore(sigs ...process.Signal) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for _, s := range sigs {
+		rt.ignore[s] = true
+	}
+}
+
+// FailSignals makes every SendSignal fail with err.
+func (rt *MicroVMRuntime) FailSignals(err error) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.signalErr = err
+}
+
+// Push makes a held command send ev.
+func (rt *MicroVMRuntime) Push(ev *process.ProcessEvent) { rt.push <- ev }
+
+// Break ends a held command's stream with err, as a paused microVM does.
+func (rt *MicroVMRuntime) Break(err error) { rt.push <- err }
+
+func (rt *MicroVMRuntime) serveRefresh(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Duration *int `json:"duration"`
+	}
+	b, _ := io.ReadAll(r.Body)
+	rec := Refresh{Duration: -1, Key: r.Header.Get("X-API-Key")}
+	if json.Unmarshal(b, &body) == nil && body.Duration != nil {
+		rec.Duration = *body.Duration
+	}
+	rt.mu.Lock()
+	if rt.clock != nil {
+		rec.At = rt.clock.Now()
+	}
+	rt.refreshes = append(rt.refreshes, rec)
+	h := rt.refresh
+	rt.mu.Unlock()
+	if h != nil {
+		h(w, r)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (rt *MicroVMRuntime) serveConnect(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(b))
 	rt.mu.Lock()
 	rt.keys = append(rt.keys, r.Header.Get("X-API-Key"))
+	rt.connectBodies = append(rt.connectBodies, string(b))
 	h := rt.connect
 	rt.mu.Unlock()
 	if h != nil {
@@ -199,7 +340,17 @@ func (f fakeProcess) Start(ctx context.Context, req *connect.Request[process.Sta
 	f.rt.starts = append(f.rt.starts, req.Msg)
 	f.rt.tokens = append(f.rt.tokens, req.Header().Get("X-Access-Token"))
 	evs, err, started := f.rt.events, f.rt.err, f.rt.started
+	sigs := make(chan process.Signal, 2)
+	tag := req.Msg.GetTag()
+	if started != nil && tag != "" {
+		f.rt.procs[tag] = sigs
+	}
 	f.rt.mu.Unlock()
+	defer func() {
+		f.rt.mu.Lock()
+		delete(f.rt.procs, tag)
+		f.rt.mu.Unlock()
+	}()
 	if req.Header().Get("X-Access-Token") != MicroVMAccessToken {
 		return connect.NewError(connect.CodeUnauthenticated, nil)
 	}
@@ -208,11 +359,62 @@ func (f fakeProcess) Start(ctx context.Context, req *connect.Request[process.Sta
 			return err
 		}
 	}
-	if started != nil {
-		close(started)
-		<-ctx.Done()
+	if started == nil {
+		return err
 	}
-	return err
+	close(started)
+	return f.hold(ctx, s, sigs)
+}
+
+// hold runs a held command: it sends what is pushed, and ends on a signal
+// it does not ignore or when the client goes away.
+func (f fakeProcess) hold(ctx context.Context, s *connect.ServerStream[process.StartResponse], sigs <-chan process.Signal) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-f.rt.done:
+			return connect.NewError(connect.CodeAborted, errors.New("the test ended"))
+		case sig := <-sigs:
+			status := "signal: terminated"
+			if sig == process.Signal_SIGNAL_SIGKILL {
+				status = "signal: killed"
+			}
+			return s.Send(&process.StartResponse{Event: &process.ProcessEvent{Event: &process.ProcessEvent_End{
+				End: &process.ProcessEvent_EndEvent{ExitCode: -1, Exited: false, Status: status}}}})
+		case p := <-f.rt.push:
+			if err, ok := p.(error); ok {
+				return err
+			}
+			if err := s.Send(&process.StartResponse{Event: p.(*process.ProcessEvent)}); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// SendSignal records the signal and delivers it to the held command of the
+// tag: NotFound when none runs, as the agent answers for an ended process.
+func (f fakeProcess) SendSignal(_ context.Context, req *connect.Request[process.SendSignalRequest]) (*connect.Response[process.SendSignalResponse], error) {
+	tag := req.Msg.GetProcess().GetTag()
+	sig := req.Msg.GetSignal()
+	f.rt.mu.Lock()
+	defer f.rt.mu.Unlock()
+	f.rt.signals = append(f.rt.signals, SignalRecord{Tag: tag, Signal: sig})
+	if f.rt.signalErr != nil {
+		return nil, f.rt.signalErr
+	}
+	ch, ok := f.rt.procs[tag]
+	if !ok {
+		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("process with tag %s not found", tag))
+	}
+	if !f.rt.ignore[sig] {
+		select {
+		case ch <- sig:
+		default:
+		}
+	}
+	return connect.NewResponse(&process.SendSignalResponse{}), nil
 }
 
 // Client returns an HTTP client that sends requests for the runtime's

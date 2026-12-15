@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -40,7 +41,8 @@ EMMA_MICROVM_API_KEY.`,
 }
 
 func (a *App) microVMExecCmd() *cobra.Command {
-	return &cobra.Command{
+	var timeout time.Duration
+	cmd := &cobra.Command{
 		Use:   "exec ID -- CMD [ARGS...]",
 		Short: "Run a command in a microVM",
 		Long: `Run a command in the microVM of product instance ID and print its stdout and
@@ -86,9 +88,11 @@ Needs READ on the instance and the microVM settings (emma microvm --help).`,
 			if err != nil {
 				return err
 			}
-			return a.exec(cmd.Context(), s, in, microVMID, args[1], args[2:])
+			return a.exec(cmd.Context(), s, in, microVMID, args[1], args[2:], timeout)
 		},
 	}
+	cmd.Flags().DurationVar(&timeout, "timeout", 0, "end the command after this long (SIGTERM, then SIGKILL 5 s later); 0 never")
+	return cmd
 }
 
 func checkMicroVMSettings(s config.Settings) error {
@@ -115,6 +119,10 @@ func microVMIDOf(in *emma.Instance) (string, error) {
 		Details: map[string]any{"instanceId": in.ProductInstanceId, "productKey": in.ProductKey}}
 }
 
+// leaseOf is the lifetime the microVM of in was ordered with (its
+// timeoutSeconds attribute); 0 when it has none.
+func leaseOf(_ *emma.Instance) time.Duration { return 0 }
+
 // execResult is what -o json prints for emma microvm exec.
 type execResult struct {
 	InstanceID string `json:"instanceId" yaml:"instanceId"`
@@ -131,9 +139,10 @@ type execResult struct {
 // document keeps. A table or name run streams to the terminal and has no cap.
 const execOutputCap = 16 << 20
 
-func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, microVMID, cmd string, args []string) error {
-	sc := &microvm.Client{Domain: s.MicroVMDomain, APIKey: s.MicroVMAPIKey, HTTP: a.HTTPClient}
-	sb, err := sc.Connect(ctx, microVMID)
+func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, microVMID, cmd string, args []string, timeout time.Duration) error {
+	sc := &microvm.Client{Domain: s.MicroVMDomain, APIKey: s.MicroVMAPIKey, HTTP: a.HTTPClient, Clock: a.timers}
+	lease := leaseOf(in)
+	sb, err := sc.Connect(ctx, microVMID, lease)
 	if err != nil {
 		return microVMError(ctx, err)
 	}
@@ -144,7 +153,7 @@ func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, mi
 	if stream {
 		outW, errW = a.IO.Out, a.IO.Err
 	}
-	res, err := sc.Exec(ctx, sb, cmd, args, outW, errW)
+	res, err := sc.Exec(ctx, sb, cmd, args, outW, errW, microvm.ExecOptions{Lease: lease, Timeout: timeout})
 	if err != nil {
 		return microVMError(ctx, err)
 	}

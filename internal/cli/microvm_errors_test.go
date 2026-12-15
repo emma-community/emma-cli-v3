@@ -19,7 +19,7 @@ import (
 const (
 	apiKeyRefused  = "the microVM API refused the API key"                         //nolint:gosec // an error message, not a credential
 	tokenRefused   = "the microVM agent refused the access token the API returned" //nolint:gosec // an error message, not a credential
-	connectNoReply = "the runtime did not answer the connect (it may have resumed the microVM); no command was started, so running it again is safe"
+	connectNoReply = "the runtime did not answer the connect (it may have resumed the microVM); no command was started"
 )
 
 // F6: a refusal of the API key and a refusal of the access token are both
@@ -66,8 +66,10 @@ func TestMicroVMError_ConnectNoAnswer(t *testing.T) {
 		{"started stream broke", &microvm.StreamError{Err: errors.New("eof")}, false},
 	} {
 		err := microVMError(context.Background(), tc.err)
-		var noAnswer *exitcode.NoAnswerError
-		if tc.want && (!errors.As(err, &noAnswer) || exitcode.Of(err) != exitcode.Unknown) {
+		// The connect may have resumed the microVM: that is a write, so the
+		// CLI never says a retry is safe.
+		if tc.want && (exitcode.Of(err) != exitcode.Unknown || exitcode.Describe(err).Code != exitcode.CodeNoUsableAnswer ||
+			strings.Contains(err.Error(), "safe")) {
 			t.Errorf("%s: %T %v", tc.name, err, err)
 		}
 		if got := strings.Contains(err.Error(), connectNoReply); got != tc.want {

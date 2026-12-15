@@ -152,6 +152,21 @@ func (e *OutcomeUnknownError) Error() string { return e.Msg }
 // Unwrap returns the cause.
 func (e *OutcomeUnknownError) Unwrap() error { return e.Err }
 
+// CommandTimeoutError is a command run in a microVM that the CLI terminated
+// when its --timeout ran out. It exits [Timeout] with code TIMEOUT; Details
+// carry killed and the agent's status.
+type CommandTimeoutError struct {
+	Msg    string
+	Status string
+	Err    error
+}
+
+// Error returns the message.
+func (e *CommandTimeoutError) Error() string { return e.Msg }
+
+// Unwrap returns the cause.
+func (e *CommandTimeoutError) Unwrap() error { return e.Err }
+
 // AuthError is a local authentication failure, such as no credentials at all.
 type AuthError struct{ Err error }
 
@@ -172,6 +187,9 @@ const (
 	Writing
 	// Waiting is after an order was placed, while waiting for it.
 	Waiting
+	// Killed is after the command a microVM ran was terminated on the
+	// user's signal: the CLI saw it end.
+	Killed
 )
 
 // InterruptedError is a command ended by the user (SIGINT, SIGTERM). Its

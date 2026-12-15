@@ -25,12 +25,12 @@ func newClient(t *testing.T) (*microvm.Client, *testutil.MicroVMRuntime) {
 func TestConnectThenExec(t *testing.T) {
 	c, rt := newClient(t)
 	rt.Stream(testutil.Run([]byte("out\n"), []byte("err\n"), 0), nil)
-	sb, err := c.Connect(context.Background(), testutil.MicroVMID)
+	sb, err := c.Connect(context.Background(), testutil.MicroVMID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out, errBuf bytes.Buffer
-	res, err := c.Exec(context.Background(), sb, "ls", []string{"-l", "/"}, &out, &errBuf)
+	res, err := c.Exec(context.Background(), sb, "ls", []string{"-l", "/"}, &out, &errBuf, microvm.ExecOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestExec_NonZeroAndPTY(t *testing.T) {
 	rt.Stream(append([]*process.ProcessEvent{evs[0], keepalive, pty}, evs[1:]...), nil)
 	token := testutil.MicroVMAccessToken
 	var out bytes.Buffer
-	res, err := c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "false", nil, &out, &out)
+	res, err := c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "false", nil, &out, &out, microvm.ExecOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestExec_DomainOfTheAnswerWinsForTheAgent(t *testing.T) {
 	c, rt := newClient(t)
 	token, domain := testutil.MicroVMAccessToken, "edge.microvm.test" //nolint:gosec // the fake runtime's fake token
 	if _, err := c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token, Domain: &domain},
-		"true", nil, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		"true", nil, &bytes.Buffer{}, &bytes.Buffer{}, microvm.ExecOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if hosts := rt.Hosts(); len(hosts) != 1 || hosts[0] != "49983-"+testutil.MicroVMID+".edge.microvm.test" {
@@ -89,7 +89,7 @@ func TestExec_StreamBrokenAfterStart(t *testing.T) {
 	rt.Stream(testutil.Run([]byte("part"), nil, 0)[:2], connect.NewError(connect.CodeUnavailable, errors.New("agent gone")))
 	token := testutil.MicroVMAccessToken
 	var out bytes.Buffer
-	_, err := c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "sleep", []string{"9"}, &out, &out)
+	_, err := c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "sleep", []string{"9"}, &out, &out, microvm.ExecOptions{})
 	var se *microvm.StreamError
 	if !errors.As(err, &se) || !strings.Contains(err.Error(), "outcome is unknown") || out.String() != "part" {
 		t.Errorf("err %v, output %q", err, out.String())
@@ -97,26 +97,26 @@ func TestExec_StreamBrokenAfterStart(t *testing.T) {
 
 	// A stream that ends without an end event is broken too.
 	rt.Stream(testutil.Run(nil, nil, 0)[:1], nil)
-	if _, err := c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "x", nil, &out, &out); !errors.As(err, &se) {
+	if _, err := c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "x", nil, &out, &out, microvm.ExecOptions{}); !errors.As(err, &se) {
 		t.Errorf("no end event: %v", err)
 	}
 
 	// The agent accepted the start and closed the stream with no event.
 	rt.Stream(nil, nil)
-	if _, err := c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "x", nil, &out, &out); !errors.As(err, &se) {
+	if _, err := c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "x", nil, &out, &out, microvm.ExecOptions{}); !errors.As(err, &se) {
 		t.Errorf("no event: %v", err)
 	}
 }
 
 func TestExec_RefusedBeforeStart(t *testing.T) {
 	c, rt := newClient(t)
-	_, err := c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID}, "id", nil, &bytes.Buffer{}, &bytes.Buffer{})
+	_, err := c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID}, "id", nil, &bytes.Buffer{}, &bytes.Buffer{}, microvm.ExecOptions{})
 	if !microvm.IsAuth(err) || errors.As(err, new(*microvm.StreamError)) {
 		t.Errorf("no token: %v", err)
 	}
 	rt.Stream(nil, connect.NewError(connect.CodeNotFound, errors.New("no such microVM")))
 	token := testutil.MicroVMAccessToken
-	_, err = c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "id", nil, &bytes.Buffer{}, &bytes.Buffer{})
+	_, err = c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "id", nil, &bytes.Buffer{}, &bytes.Buffer{}, microvm.ExecOptions{})
 	if microvm.IsAuth(err) || errors.As(err, new(*microvm.StreamError)) || connect.CodeOf(err) != connect.CodeNotFound {
 		t.Errorf("not found: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestExec_RefusedBeforeStart(t *testing.T) {
 func exec(t *testing.T, c *microvm.Client) error {
 	t.Helper()
 	token := testutil.MicroVMAccessToken
-	_, err := c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "make", nil, &bytes.Buffer{}, &bytes.Buffer{})
+	_, err := c.Exec(context.Background(), &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "make", nil, &bytes.Buffer{}, &bytes.Buffer{}, microvm.ExecOptions{})
 	return err
 }
 
@@ -213,7 +213,7 @@ func TestExec_CancelledBeforeTheStartIsUnknown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	token := testutil.MicroVMAccessToken
-	_, err := c.Exec(ctx, &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "make", nil, &bytes.Buffer{}, &bytes.Buffer{})
+	_, err := c.Exec(ctx, &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, "make", nil, &bytes.Buffer{}, &bytes.Buffer{}, microvm.ExecOptions{})
 	var se *microvm.StreamError
 	if !errors.As(err, &se) || errors.As(err, new(*microvm.NotStartedError)) || !errors.Is(err, context.Canceled) {
 		t.Errorf("%T %v", err, err)
@@ -222,29 +222,29 @@ func TestExec_CancelledBeforeTheStartIsUnknown(t *testing.T) {
 
 func TestConnect_Refusals(t *testing.T) {
 	c, rt := newClient(t)
-	_, err := c.Connect(context.Background(), "gone")
+	_, err := c.Connect(context.Background(), "gone", 0)
 	var apiErr *microvm.APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound || !strings.Contains(err.Error(), "doesn't exist") || microvm.IsAuth(err) {
 		t.Errorf("unknown microVM: %v", err)
 	}
 
 	c.APIKey = "wrong"
-	if _, err := c.Connect(context.Background(), testutil.MicroVMID); !microvm.IsAuth(err) {
+	if _, err := c.Connect(context.Background(), testutil.MicroVMID, 0); !microvm.IsAuth(err) {
 		t.Errorf("wrong key: %v", err)
 	}
 
 	rt.OnConnect(testutil.Reply(http.StatusCreated, `{"sandboxID":"`+testutil.MicroVMID+`"}`))
-	if sb, err := c.Connect(context.Background(), testutil.MicroVMID); err != nil || sb.MicroVMID != testutil.MicroVMID || sb.EnvdAccessToken != nil {
+	if sb, err := c.Connect(context.Background(), testutil.MicroVMID, 0); err != nil || sb.MicroVMID != testutil.MicroVMID || sb.EnvdAccessToken != nil {
 		t.Errorf("resumed: %+v %v", sb, err)
 	}
 
 	rt.OnConnect(testutil.Reply(http.StatusOK, `<html>`))
-	if _, err := c.Connect(context.Background(), testutil.MicroVMID); !errors.As(err, &apiErr) || !strings.Contains(err.Error(), "unreadable") {
+	if _, err := c.Connect(context.Background(), testutil.MicroVMID, 0); !errors.As(err, &apiErr) || !strings.Contains(err.Error(), "unreadable") {
 		t.Errorf("unreadable: %v", err)
 	}
 
 	rt.OnConnect(testutil.Reply(http.StatusOK, `{}`))
-	if _, err := c.Connect(context.Background(), testutil.MicroVMID); !errors.As(err, &apiErr) || !strings.Contains(err.Error(), "unreadable") {
+	if _, err := c.Connect(context.Background(), testutil.MicroVMID, 0); !errors.As(err, &apiErr) || !strings.Contains(err.Error(), "unreadable") {
 		t.Errorf("no microVM id: %v", err)
 	}
 
@@ -252,7 +252,7 @@ func TestConnect_Refusals(t *testing.T) {
 	rt.OnConnect(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "https://elsewhere.example/steal", http.StatusTemporaryRedirect)
 	})
-	if _, err := c.Connect(context.Background(), testutil.MicroVMID); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTemporaryRedirect {
+	if _, err := c.Connect(context.Background(), testutil.MicroVMID, 0); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTemporaryRedirect {
 		t.Errorf("redirect: %v", err)
 	}
 	if hosts := rt.Hosts(); hosts[len(hosts)-1] != "api.microvm.test" {
@@ -260,7 +260,7 @@ func TestConnect_Refusals(t *testing.T) {
 	}
 
 	rt.OnConnect(testutil.Reply(http.StatusBadGateway, ``))
-	if _, err := c.Connect(context.Background(), testutil.MicroVMID); err == nil || err.Error() != "microVM API answered 502" {
+	if _, err := c.Connect(context.Background(), testutil.MicroVMID, 0); err == nil || err.Error() != "microVM API answered 502" {
 		t.Errorf("bare 502: %v", err)
 	}
 }
@@ -273,10 +273,10 @@ func (failing) RoundTrip(*http.Request) (*http.Response, error) {
 
 func TestConnect_NoAnswer(t *testing.T) {
 	c := &microvm.Client{Domain: testutil.MicroVMDomain, APIKey: "k", HTTP: &http.Client{Transport: failing{}}}
-	if _, err := c.Connect(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "connection refused") {
+	if _, err := c.Connect(context.Background(), "x", 0); err == nil || !strings.Contains(err.Error(), "connection refused") {
 		t.Errorf("no answer: %v", err)
 	}
-	if _, err := (&microvm.Client{Domain: "bad domain"}).Connect(context.Background(), "x"); err == nil {
+	if _, err := (&microvm.Client{Domain: "bad domain"}).Connect(context.Background(), "x", 0); err == nil {
 		t.Error("no error for a bad URL")
 	}
 }
@@ -307,7 +307,7 @@ func TestConnectDecodesRuntimeWireBody(t *testing.T) {
 		`"envdVersion":"0.2.0","envdAccessToken":"envd-token-456","domain":"edge.microvm.test"}`
 	c, rt := newClient(t)
 	rt.OnConnect(testutil.Reply(http.StatusOK, golden))
-	vm, err := c.Connect(context.Background(), "isb7x2k9q0abc")
+	vm, err := c.Connect(context.Background(), "isb7x2k9q0abc", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

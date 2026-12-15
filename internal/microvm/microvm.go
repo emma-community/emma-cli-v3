@@ -25,7 +25,6 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/emma-community/emma-cli-v3/internal/microvm/envd/process"
-	"github.com/emma-community/emma-cli-v3/internal/microvm/envd/process/processconnect"
 )
 
 // envdPort is the port of the agent in every microVM; the runtime's proxy
@@ -41,6 +40,11 @@ type Client struct {
 	// HTTP sends the requests; nil is a client with the SDK's connect and
 	// header timeouts. Redirects are never followed.
 	HTTP *http.Client
+	// Clock makes the timers of a running command; nil is the wall clock.
+	Clock Clock
+	// Warn gets the warnings of a running command, such as a refused
+	// extension of the microVM's lifetime; nil drops them.
+	Warn func(msg string)
 }
 
 // MicroVM is what a connect returns.
@@ -68,8 +72,12 @@ func (e *APIError) Error() string {
 }
 
 // StreamError is a failure after the command was started: it may have run,
-// in part or to the end.
-type StreamError struct{ Err error }
+// in part or to the end. Lease, when set, is the last refused extension of
+// the microVM's lifetime: the runtime may have paused the microVM.
+type StreamError struct {
+	Err   error
+	Lease error
+}
 
 // NotStartedError is a failure before the agent sent any message that the
 // agent itself reported (a connect end-stream error frame) with a code that
@@ -121,7 +129,7 @@ func (c *Client) http() *http.Client {
 
 // Connect resumes the microVM if it is paused and returns its access token.
 // The microVM's timeout is only extended (the runtime's default, 300 s).
-func (c *Client) Connect(ctx context.Context, microVMID string) (*MicroVM, error) {
+func (c *Client) Connect(ctx context.Context, microVMID string, _ time.Duration) (*MicroVM, error) {
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 	u := "https://api." + c.Domain + "/v2/sandboxes/" + url.PathEscape(microVMID) + "/connect"
@@ -165,51 +173,6 @@ type Result struct {
 	Status string
 	// Error is what the agent reports went wrong, if anything.
 	Error string
-}
-
-// Exec runs cmd with args in sb, writing its stdout and stderr to the
-// writers as it runs. Stdin is closed. The command runs as it is, without a
-// shell: pass "sh", "-c", "…" for one.
-func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []string, stdout, stderr io.Writer) (*Result, error) {
-	domain := c.Domain
-	if sb.Domain != nil && *sb.Domain != "" {
-		domain = *sb.Domain
-	}
-	base := fmt.Sprintf("https://%d-%s.%s", envdPort, sb.MicroVMID, domain)
-	client := processconnect.NewProcessClient(c.http(), base)
-	noStdin := false
-	req := connect.NewRequest(&process.StartRequest{
-		Process: &process.ProcessConfig{Cmd: cmd, Args: args},
-		Stdin:   &noStdin,
-	})
-	if sb.EnvdAccessToken != nil {
-		req.Header().Set("X-Access-Token", *sb.EnvdAccessToken)
-	}
-	stream, err := client.Start(ctx, req)
-	if err != nil {
-		return nil, failure(ctx, err, false)
-	}
-	defer func() { _ = stream.Close() }()
-	// Any message of the agent, a keepalive included, shows it took the request.
-	started := false
-	for stream.Receive() {
-		started = true
-		ev := stream.Msg().GetEvent()
-		switch {
-		case ev.GetData() != nil:
-			if err := write(ev.GetData(), stdout, stderr); err != nil {
-				return nil, err
-			}
-		case ev.GetEnd() != nil:
-			end := ev.GetEnd()
-			return &Result{ExitCode: int(end.GetExitCode()), Exited: end.GetExited(), Status: end.GetStatus(), Error: end.GetError()}, nil
-		}
-	}
-	err = stream.Err()
-	if err == nil {
-		err = errors.New("the agent closed the stream before the command ended")
-	}
-	return nil, failure(ctx, err, started)
 }
 
 // failure classifies a failed start or stream. The start request was sent:

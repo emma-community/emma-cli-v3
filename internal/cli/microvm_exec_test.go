@@ -1,0 +1,277 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+
+	emma "github.com/emma-community/emma-go-sdk-v3"
+	"github.com/emma-community/emma-go-sdk-v3/gen/broker"
+
+	"github.com/emma-community/emma-cli-v3/internal/exitcode"
+	"github.com/emma-community/emma-cli-v3/internal/microvm"
+	"github.com/emma-community/emma-cli-v3/internal/microvm/envd/process"
+	"github.com/emma-community/emma-cli-v3/internal/testutil"
+)
+
+// The lease of the microVM fixture (timeoutSeconds 120) and its refresh cadence.
+const fixtureCadence = 60 * time.Second
+
+// clockedHarness is microVMHarness with a fake clock for the lease and kill
+// timers, and a command that sends "working" and runs until signalled.
+func clockedHarness(t *testing.T) (*harness, *testutil.Gateway, *testutil.MicroVMRuntime, *testutil.FakeClock) {
+	t.Helper()
+	h, gw, rt := microVMHarness(t)
+	fc := testutil.NewFakeClock()
+	rt.UseClock(fc)
+	h.configure = func(a *App) { a.timers = fc }
+	rt.Stream(testutil.Run([]byte("working"), nil, 0)[:2], nil)
+	rt.Hold()
+	return h, gw, rt, fc
+}
+
+// runAsync runs the CLI in the background.
+func runAsync(h *harness, args ...string) <-chan result {
+	ch := make(chan result, 1)
+	go func() { ch <- h.run(args...) }()
+	return ch
+}
+
+func awaitRun(t *testing.T, ch <-chan result) result {
+	t.Helper()
+	select {
+	case r := <-ch:
+		return r
+	case <-time.After(5 * time.Second):
+		t.Fatal("the CLI did not return")
+		return result{}
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool, what string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("waited 5 s for " + what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func endEvent(code int32, exited bool, status string) *process.ProcessEvent {
+	return &process.ProcessEvent{Event: &process.ProcessEvent_End{End: &process.ProcessEvent_EndEvent{ExitCode: code, Exited: exited, Status: status}}}
+}
+
+func withAttribute(key string, v any) *emma.Instance {
+	return &emma.Instance{Attributes: &[]broker.ProductAttributeValue{{AttributeKey: key, Value: v}}}
+}
+
+// The lease is the instance's timeoutSeconds when it is a positive number,
+// else the runtime's default (0).
+func TestLeaseOf(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   *emma.Instance
+		want time.Duration
+	}{
+		{"JSON number", withAttribute("timeoutSeconds", float64(120)), 120 * time.Second},
+		{"int", withAttribute("timeoutSeconds", 600), 600 * time.Second},
+		{"numeric string", withAttribute("timeoutSeconds", "90"), 90 * time.Second},
+		{"zero", withAttribute("timeoutSeconds", float64(0)), 0},
+		{"negative", withAttribute("timeoutSeconds", float64(-5)), 0},
+		{"fraction", withAttribute("timeoutSeconds", 1.5), 0},
+		{"not a number", withAttribute("timeoutSeconds", "soon"), 0},
+		{"null", withAttribute("timeoutSeconds", nil), 0},
+		{"absent", withAttribute("name", "x"), 0},
+		{"no attributes", &emma.Instance{}, 0},
+	} {
+		if got := leaseOf(tc.in); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The connect asks for the instance's lifetime, or the runtime's default.
+func TestMicroVMExec_LeaseFromTheInstance(t *testing.T) {
+	h, gw, rt := microVMHarness(t)
+	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != 0 {
+		t.Fatalf("code %d: %s", r.code, r.err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(testutil.Fixture("instance-microvm.json"), &doc); err != nil {
+		t.Fatal(err)
+	}
+	inst := doc["instance"].(map[string]any)
+	inst["attributes"] = inst["attributes"].([]any)[:2]
+	without, _ := json.Marshal(doc)
+	gw.On("GET", "{scope}/product-instances/"+microVMInstance, testutil.Reply(http.StatusOK, string(without)))
+	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != 0 {
+		t.Fatalf("code %d: %s", r.code, r.err)
+	}
+	if got := rt.ConnectBodies(); len(got) != 2 || got[0] != `{"timeout":120}` || got[1] != `{"timeout":300}` {
+		t.Errorf("connect bodies %q", got)
+	}
+}
+
+// A refused refresh is a warning on stderr; the command runs on.
+func TestMicroVMExec_RefreshWarning(t *testing.T) {
+	h, _, rt, fc := clockedHarness(t)
+	rt.OnRefresh(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) })
+	ch := runAsync(h, "microvm", "exec", microVMInstance, "--", "make")
+	fc.AwaitTimer(t, fixtureCadence)
+	fc.Advance(fixtureCadence)
+	waitFor(t, func() bool { return len(rt.Refreshes()) == 1 }, "the refresh")
+	time.Sleep(20 * time.Millisecond)
+	rt.Push(endEvent(0, true, "exit status 0"))
+	r := awaitRun(t, ch)
+	if r.code != 0 || !strings.Contains(r.err, "Warning: the runtime refused to extend the microVM lifetime") || !strings.Contains(r.err, "429") {
+		t.Errorf("code %d, stderr %q", r.code, r.err)
+	}
+	if refs := rt.Refreshes(); refs[0].Duration != 120 || len(rt.Signals()) != 0 {
+		t.Errorf("refreshes %+v, signals %v", refs, rt.Signals())
+	}
+}
+
+// A stream that breaks after a refused refresh names the refusal; any other
+// break says the microVM may have paused.
+func TestMicroVMExec_PausedMidRunHint(t *testing.T) {
+	h, _, rt, fc := clockedHarness(t)
+	rt.OnRefresh(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusConflict) })
+	ch := runAsync(h, "microvm", "exec", microVMInstance, "--", "make")
+	fc.AwaitTimer(t, fixtureCadence)
+	fc.Advance(fixtureCadence)
+	waitFor(t, func() bool { return len(rt.Refreshes()) == 1 }, "the refresh")
+	time.Sleep(20 * time.Millisecond)
+	rt.Break(connect.NewError(connect.CodeUnavailable, errors.New("paused")))
+	r := awaitRun(t, ch)
+	if r.code != exitcode.Unknown || !strings.Contains(r.err, "Error: ") || !strings.Contains(r.err[strings.LastIndex(r.err, "Error: "):], "409") {
+		t.Errorf("code %d, stderr %s", r.code, r.err)
+	}
+
+	// No refresh was refused: the break is the generic pause.
+	h, _, rt, fc = clockedHarness(t)
+	ch = runAsync(h, "microvm", "exec", microVMInstance, "--", "make")
+	fc.AwaitTimer(t, fixtureCadence)
+	rt.Break(connect.NewError(connect.CodeUnavailable, errors.New("paused")))
+	if r = awaitRun(t, ch); r.code != exitcode.Unknown || !strings.Contains(r.err, "the microVM may have paused") {
+		t.Errorf("code %d, stderr %s", r.code, r.err)
+	}
+}
+
+// --timeout must be a positive duration; 0 is none.
+func TestMicroVMExec_TimeoutFlag(t *testing.T) {
+	h, _, rt := microVMHarness(t)
+	for _, bad := range []string{"-1s", "soon"} {
+		if r := h.run("microvm", "exec", microVMInstance, "--timeout", bad, "--", "id"); r.code != exitcode.Usage {
+			t.Errorf("--timeout %s: code %d: %s", bad, r.code, r.err)
+		}
+	}
+	if r := h.run("microvm", "exec", microVMInstance, "--timeout", "0", "--", "id"); r.code != 0 {
+		t.Fatalf("--timeout 0: code %d: %s", r.code, r.err)
+	}
+	if got := rt.StartTimeouts(); len(got) != 1 || got[0] != "" {
+		t.Errorf("Connect-Timeout-Ms %q", got)
+	}
+}
+
+// --timeout terminates the command: exit 4, TIMEOUT, details.killed; the
+// document keeps what the command wrote.
+func TestMicroVMExec_TimeoutKills(t *testing.T) {
+	h, _, rt, fc := clockedHarness(t)
+	ch := runAsync(h, "microvm", "exec", microVMInstance, "-o", "json", "--timeout", "2s", "--", "make")
+	fc.AwaitTimer(t, 2*time.Second)
+	fc.Advance(2 * time.Second)
+	r := awaitRun(t, ch)
+	if r.code != exitcode.Timeout {
+		t.Fatalf("code %d: %s", r.code, r.err)
+	}
+	if m := decode(t, r.out); m["stdout"] != "working" || m["exitCode"] != float64(-1) {
+		t.Errorf("document %v", m)
+	}
+	e := decode(t, r.err)
+	d, _ := e["details"].(map[string]any)
+	if e["code"] != "TIMEOUT" || d["killed"] != true || d["status"] != "signal: terminated" || !strings.Contains(e["error"].(string), "--timeout 2s") ||
+		!strings.Contains(e["error"].(string), "child processes may still run") {
+		t.Errorf("stderr %v", e)
+	}
+	if got := rt.Signals(); len(got) != 1 || got[0].Signal != process.Signal_SIGNAL_SIGTERM || got[0].Tag != rt.Starts()[0].GetTag() {
+		t.Errorf("signals %v", got)
+	}
+	if got := rt.StartTimeouts(); len(got) != 1 || got[0] != "12000" {
+		t.Errorf("Connect-Timeout-Ms %q", got)
+	}
+}
+
+// A --timeout kill that is not confirmed is exit 5: the command may run on.
+func TestMicroVMExec_TimeoutNotConfirmed(t *testing.T) {
+	h, _, rt, fc := clockedHarness(t)
+	rt.Ignore(process.Signal_SIGNAL_SIGTERM, process.Signal_SIGNAL_SIGKILL)
+	ch := runAsync(h, "microvm", "exec", microVMInstance, "--timeout", "2s", "--", "make")
+	for _, d := range []time.Duration{2 * time.Second, microvm.KillGrace, microvm.KillConfirm} {
+		fc.AwaitTimer(t, d)
+		fc.Advance(d)
+	}
+	r := awaitRun(t, ch)
+	if r.code != exitcode.Unknown || !strings.Contains(r.err, "may still be running") {
+		t.Errorf("code %d, stderr %q", r.code, r.err)
+	}
+}
+
+// Ctrl-C or SIGTERM while the command runs terminates it in the microVM:
+// exit 130 or 143, INTERRUPTED with details.killed. When its end is not seen
+// it may still be running: exit 5.
+func TestMicroVMExec_Interrupted(t *testing.T) {
+	for sig, want := range map[os.Signal]int{os.Interrupt: exitcode.InterruptedSIGINT, syscall.SIGTERM: exitcode.InterruptedSIGTERM} {
+		h, _, rt, fc := clockedHarness(t)
+		ctx, cancel := context.WithCancelCause(context.Background())
+		h.ctx = ctx
+		ch := runAsync(h, "microvm", "exec", microVMInstance, "-o", "json", "--", "make")
+		fc.AwaitTimer(t, fixtureCadence)
+		cancel(&signalCause{sig: sig})
+		r := awaitRun(t, ch)
+		if r.code != want {
+			t.Fatalf("%v: code %d: %s", sig, r.code, r.err)
+		}
+		e := decode(t, r.err)
+		d, _ := e["details"].(map[string]any)
+		if e["code"] != "INTERRUPTED" || d["killed"] != true || !strings.Contains(e["error"].(string), "terminated in the microVM") {
+			t.Errorf("%v: stderr %v", sig, e)
+		}
+		if got := rt.Signals(); len(got) != 1 || got[0].Signal != process.Signal_SIGNAL_SIGTERM || got[0].Tag != rt.Starts()[0].GetTag() {
+			t.Errorf("%v: signals %v", sig, got)
+		}
+	}
+
+	h, _, rt, fc := clockedHarness(t)
+	rt.Ignore(process.Signal_SIGNAL_SIGTERM, process.Signal_SIGNAL_SIGKILL)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	h.ctx = ctx
+	ch := runAsync(h, "microvm", "exec", microVMInstance, "--", "make")
+	fc.AwaitTimer(t, fixtureCadence)
+	cancel(&signalCause{sig: os.Interrupt})
+	for _, d := range []time.Duration{microvm.KillGrace, microvm.KillConfirm} {
+		fc.AwaitTimer(t, d)
+		fc.Advance(d)
+	}
+	if r := awaitRun(t, ch); r.code != exitcode.Unknown || !strings.Contains(r.err, "may still be running") {
+		t.Errorf("unconfirmed: code %d, stderr %s", r.code, r.err)
+	}
+
+	// Ctrl-C before anything ran: nothing to clean up, exit 130.
+	h, _, _ = microVMHarness(t)
+	ctx, cancel = context.WithCancelCause(context.Background())
+	cancel(&signalCause{sig: os.Interrupt})
+	h.ctx = ctx
+	if r := h.run("microvm", "exec", microVMInstance, "--", "make"); r.code != exitcode.InterruptedSIGINT {
+		t.Errorf("before start: code %d, stderr %s", r.code, r.err)
+	}
+}

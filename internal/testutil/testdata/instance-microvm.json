@@ -15,6 +15,10 @@
    {
     "attributeKey": "sandboxId",
     "value": "isb7x2k9q0abc"
+   },
+   {
+    "attributeKey": "timeoutSeconds",
+    "value": 120
    }
   ],
   "parentLinks": [],
