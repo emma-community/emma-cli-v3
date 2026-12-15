@@ -284,7 +284,12 @@ func (rt *MicroVMRuntime) OnSignal(f func(context.Context, process.Signal)) {
 }
 
 // Push makes a held command send ev.
-func (rt *MicroVMRuntime) Push(ev *process.ProcessEvent) { rt.push <- ev }
+func (rt *MicroVMRuntime) Push(ev *process.ProcessEvent) {
+	select {
+	case rt.push <- ev:
+	case <-rt.done: // the test ended
+	}
+}
 
 // Break ends a held command's stream with err, as a paused microVM does.
 func (rt *MicroVMRuntime) Break(err error) { rt.push <- err }

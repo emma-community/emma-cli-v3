@@ -631,6 +631,53 @@ func TestExec_EndDuringASlowSIGTERMWins(t *testing.T) {
 	}
 }
 
+type slowWriter struct{}
+
+func (slowWriter) Write(p []byte) (int, error) {
+	time.Sleep(time.Millisecond)
+	return len(p), nil
+}
+
+// A command that keeps writing while it is killed does not hold the kill off:
+// SIGKILL follows the grace, and the confirm wait ends the run.
+func TestExec_OutputDuringAKillDoesNotHoldItOff(t *testing.T) {
+	h := newExecHarness(t)
+	h.out = slowWriter{}
+	h.hold()
+	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM, process.Signal_SIGNAL_SIGKILL)
+	stop := make(chan struct{})
+	defer close(stop)
+	h.rt.OnSignal(func(_ context.Context, sig process.Signal) {
+		if sig != process.Signal_SIGNAL_SIGTERM {
+			return
+		}
+		// Output until the test ends; a push after the run waits for that.
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					h.rt.Push(testutil.Run([]byte("still cleaning up"), nil, 0)[1])
+				}
+			}
+		}()
+	})
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.fc.AwaitTimer(t, cadence)
+	h.fc.AwaitTimer(t, time.Second)
+	h.fc.Advance(time.Second)
+	for _, d := range []time.Duration{microvm.KillGrace, microvm.KillConfirm} {
+		h.fc.AwaitTimer(t, d)
+		time.Sleep(20 * time.Millisecond) // the output is flowing
+		h.fc.Advance(d)
+	}
+	_, err := r.wait(t, h)
+	if !errors.As(err, new(*microvm.UnkilledError)) || len(h.rt.Signals()) != 2 {
+		t.Fatalf("%T %v, signals %v", err, err, h.rt.Signals())
+	}
+}
+
 // A write error while a timeout kill runs keeps the kill's outcome, and is
 // warned about: the output is cut short.
 func TestExec_WriteErrorDuringAKill(t *testing.T) {
