@@ -3,8 +3,8 @@ package microvm
 import (
 	"context"
 	"errors"
-	"strings"
 	"net"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
