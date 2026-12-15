@@ -29,7 +29,8 @@ var (
 // ExecOptions are the options of [Client.Exec].
 type ExecOptions struct {
 	// Lease is the microVM's lifetime that the CLI keeps extending while the
-	// command runs; 0 is the runtime's default, 300 s.
+	// command runs; 0 is the runtime's default, 300 s. The lifetime the
+	// connect that returned the microVM gave wins over it.
 	Lease time.Duration
 	// Timeout, when positive, ends the command after it: SIGTERM, then
 	// SIGKILL. 0 lets it run as long as it does.
@@ -124,7 +125,7 @@ func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []strin
 	base := fmt.Sprintf("https://%d-%s.%s", envdPort, sb.MicroVMID, domain)
 	r := &run{
 		c: c, client: processconnect.NewProcessClient(c.http(), base), tag: newTag(), stdout: stdout, stderr: stderr,
-		lease: newLeaseKeeper(c, sb.MicroVMID, opts.Lease, sb.connectedAt(c.clock())), items: make(chan item), quit: make(chan struct{}),
+		lease: newLeaseKeeper(c, sb.MicroVMID, sb.leaseOr(opts.Lease), sb.connectedAt(c.clock())), items: make(chan item), quit: make(chan struct{}),
 	}
 	if sb.EnvdAccessToken != nil {
 		r.token = *sb.EnvdAccessToken

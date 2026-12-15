@@ -60,6 +60,18 @@ type MicroVM struct {
 	// connected is when the connect that returned it was sent: the lease it
 	// asked for runs from then.
 	connected time.Time
+	// lease is the lifetime that connect gave it: the one asked for or, when
+	// the runtime refused that, the runtime's default.
+	lease time.Duration
+}
+
+// leaseOr is the lifetime the connect that returned m gave it; requested
+// for one that no connect of this client returned.
+func (m *MicroVM) leaseOr(requested time.Duration) time.Duration {
+	if m.lease == 0 {
+		return requested
+	}
+	return m.lease
 }
 
 // connectedAt is when the connect that returned m was sent; now for one that
@@ -152,10 +164,14 @@ func (c *Client) Connect(ctx context.Context, microVMID string, lease time.Durat
 	seconds := int(leaseDuration(lease) / time.Second)
 	body := []byte(fmt.Sprintf(`{"timeout":%d}`, seconds))
 	sb, err := c.connect(ctx, u, body)
+	if err == nil {
+		sb.lease = leaseDuration(lease)
+	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
 		if sb, err = c.connect(ctx, u, nil); err == nil {
-			c.warn(fmt.Sprintf("the runtime refused a microVM lifetime of %d s (%s); the microVM keeps the lifetime the runtime gives it", seconds, apiErr.Message))
+			sb.lease = defaultLease
+			c.warn(fmt.Sprintf("the runtime refused a microVM lifetime of %d s (%s); the microVM keeps the runtime's default lifetime, %d s", seconds, apiErr.Message, int(defaultLease/time.Second)))
 		}
 	}
 	return sb, err
