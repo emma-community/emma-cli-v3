@@ -211,7 +211,8 @@ func TestConnect_LeaseRefusedRetriesWithoutBody(t *testing.T) {
 	if got := rt.ConnectBodies(); len(got) != 2 || got[0] != `{"timeout":120}` || got[1] != "" {
 		t.Errorf("connect bodies %q", got)
 	}
-	if len(warns) != 1 || !strings.Contains(warns[0], "lifetime") || !strings.Contains(warns[0], "timeout out of range") {
+	if len(warns) != 1 || !strings.Contains(warns[0], "refused a microVM lifetime of 120 s (") || !strings.Contains(warns[0], "timeout out of range") ||
+		!strings.Contains(warns[0], "extends it by the runtime's default lifetime, 300 s") {
 		t.Errorf("warnings %q", warns)
 	}
 
