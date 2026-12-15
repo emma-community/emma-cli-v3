@@ -421,6 +421,12 @@ func (f fakeProcess) SendSignal(ctx context.Context, req *connect.Request[proces
 	f.rt.mu.Lock()
 	defer f.rt.mu.Unlock()
 	f.rt.signals = append(f.rt.signals, SignalRecord{Tag: tag, Signal: sig})
+	if err := ctx.Err(); err != nil {
+		// A hook that waited for the call to end gave no answer: the
+		// server's own deadline, from the client's timeout header, can end
+		// it a moment before the client gives up, and must not answer then.
+		return nil, connect.NewError(connect.CodeDeadlineExceeded, err)
+	}
 	if f.rt.signalErr != nil {
 		return nil, f.rt.signalErr
 	}
