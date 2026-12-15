@@ -272,6 +272,27 @@ func TestExec_RefusedConnectLifetimeKeepsTheDefault(t *testing.T) {
 	}
 }
 
+// The lifetime a connect gave wins over the one Exec is given.
+func TestExec_ConnectLifetimeWins(t *testing.T) {
+	h := newExecHarness(t)
+	vm, err := h.c.Connect(context.Background(), testutil.MicroVMID, lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.hold()
+	r := h.startOn(context.Background(), vm, microvm.ExecOptions{})
+	h.fc.AwaitTimer(t, cadence)
+	h.fc.Advance(cadence)
+	eventually(t, func() bool { return len(h.rt.Refreshes()) == 1 }, "the refresh")
+	h.rt.Push(end(0, true, "exit status 0"))
+	if _, err := r.wait(t, h); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.rt.Refreshes(); got[0].Duration != int(lease/time.Second) {
+		t.Errorf("refresh asked for %d s, want the connect's %v", got[0].Duration, lease)
+	}
+}
+
 // While the command runs, the CLI extends the lease every half lease, from
 // the first event on, with the API key; it stops at the end.
 func TestExec_RefreshesWhileRunning(t *testing.T) {
