@@ -13,10 +13,13 @@
 //	    client-secret: …
 //	    project-group: …   # optional, skips the group lookup
 //	    api-url: …         # optional, overrides the contour
+//	    sandbox-domain: …  # optional, for emma sandbox
+//	    sandbox-api-key: … # optional, for emma sandbox
 //
 // The environment wins over the file, field by field, with the SDK's
 // variable names: EMMA_CLIENT_ID, EMMA_CLIENT_SECRET, EMMA_API_URL and
-// EMMA_PROJECT_GROUP_ID (see [Resolve]).
+// EMMA_PROJECT_GROUP_ID, and EMMA_SANDBOX_DOMAIN and EMMA_SANDBOX_API_KEY
+// (see [Resolve]).
 package config
 
 import (
@@ -51,6 +54,11 @@ type Context struct {
 	ClientID     string `yaml:"client-id" json:"client-id"`
 	ClientSecret string `yaml:"client-secret" json:"client-secret"`
 	ProjectGroup string `yaml:"project-group,omitempty" json:"project-group,omitempty"`
+	// SandboxDomain and SandboxAPIKey reach the sandboxes of the company
+	// (emma sandbox exec): the runtime's base domain and the company's
+	// sandbox API key, which is never printed.
+	SandboxDomain string `yaml:"sandbox-domain,omitempty" json:"sandbox-domain,omitempty"`
+	SandboxAPIKey string `yaml:"sandbox-api-key,omitempty" json:"sandbox-api-key,omitempty"`
 }
 
 // ValidContour reports whether c is one of [Contours].
@@ -167,16 +175,19 @@ func (c *Config) SetContext(ctx Context) {
 	c.Contexts = append(c.Contexts, ctx)
 }
 
-// Redacted is the context with its client secret replaced by "REDACTED", for
-// display.
+// Redacted is the context with its client secret and sandbox API key
+// replaced by "REDACTED", for display.
 func (c Context) Redacted() Context {
 	if c.ClientSecret != "" {
 		c.ClientSecret = "REDACTED"
 	}
+	if c.SandboxAPIKey != "" {
+		c.SandboxAPIKey = "REDACTED"
+	}
 	return c
 }
 
-// Redacted is a copy of the config with every client secret redacted.
+// Redacted is a copy of the config with every secret redacted.
 func (c *Config) Redacted() Config {
 	out := Config{CurrentContext: c.CurrentContext, Contexts: make([]Context, 0, len(c.Contexts))}
 	for _, ctx := range c.Contexts {

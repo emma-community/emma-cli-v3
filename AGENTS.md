@@ -16,6 +16,7 @@ Rules for scripts and AI agents that run the `emma` CLI.
   | 4 | TIMEOUT | an order was placed and is not finished: still running at `--timeout`, interrupted by Ctrl-C or SIGTERM while waiting, or stuck in `accept_failed` for more than 3 minutes (`ORDER_ACCEPT_STALLED`; `details.orderId`, `details.status`): `emma order wait ID` again, or `emma order get ID` later; never re-order |
   | 5 | OUTCOME_UNKNOWN | outcome unknown, or no usable answer: see "Exit 5" below before acting again |
   | 6 | AUTH | credentials or permission: stop and tell the user; retrying will not help |
+  | 7 | COMMAND_FAILED | `emma sandbox exec`: the command ran in the sandbox and exited non-zero (`details.exitCode`); the CLI and the sandbox are fine |
   | 130 | INTERRUPTED | interrupted by SIGINT before anything was written (`INTERRUPTED`, "nothing was ordered"): nothing to clean up; run it again if still wanted |
   | 143 | INTERRUPTED | the same for SIGTERM |
 
@@ -221,6 +222,29 @@ emma order list --stage ATTENTION -o json          # the project's failed orders
 ```
 
 `order wait` and `order get` only read: they are safe to repeat.
+
+### Run a command in a sandbox
+
+```sh
+# Once: the sandbox runtime's domain and your company's sandbox API key
+# (from the environment; never on the command line).
+export EMMA_SANDBOX_DOMAIN=sandbox.example.com EMMA_SANDBOX_API_KEY=…
+
+# The sandbox is a product instance: order it (product sandbox), then
+id=$(emma order changes "$order" -o name)
+emma sandbox exec "$id" -o json -- sh -c 'python3 --version'
+#   0: done. stdout {instanceId, sandboxId, exitCode, stdout, stderr}.
+#   7: COMMAND_FAILED: the command exited non-zero; read stdout .exitCode
+#      and .stderr. The sandbox is fine; fix the command.
+#   2 NOT_A_SANDBOX: the instance has no sandboxId (not a sandbox, or its
+#      order has not completed). 2 NOT_FOUND: the sandbox is gone.
+#   6: the sandbox API key is missing or refused: tell the user.
+#   5 OUTCOME_UNKNOWN: the stream broke after the command started; it may
+#      have run. Check its effect before running it again.
+emma instance delete "$id" --yes --wait -o json   # delete by order, as any instance
+```
+
+The command runs without a shell (`-- sh -c '…'` for one) and gets no stdin.
 
 ### Presets
 

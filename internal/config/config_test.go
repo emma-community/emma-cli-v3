@@ -193,6 +193,27 @@ func TestResolve_EnvOverFile(t *testing.T) {
 	}
 }
 
+func TestResolve_Sandbox(t *testing.T) {
+	cfg := &Config{CurrentContext: "dev", Contexts: []Context{
+		{Name: "dev", SandboxDomain: "file.example", SandboxAPIKey: "file-key"},
+	}}
+	s, _ := Resolve(cfg, "", env(nil))
+	if s.SandboxDomain != "file.example" || s.SandboxAPIKey != "file-key" {
+		t.Errorf("file: %+v", s)
+	}
+	s, _ = Resolve(cfg, "", env(map[string]string{EnvSandboxAPIKey: "env-key"}))
+	if s.SandboxDomain != "file.example" || s.SandboxAPIKey != "env-key" {
+		t.Errorf("key from env: %+v", s)
+	}
+	s, _ = Resolve(&Config{}, "", env(map[string]string{EnvSandboxDomain: "env.example", EnvSandboxAPIKey: "env-key"}))
+	if s.SandboxDomain != "env.example" || s.SandboxAPIKey != "env-key" {
+		t.Errorf("env only: %+v", s)
+	}
+	if red := cfg.Redacted(); red.Contexts[0].SandboxAPIKey != "REDACTED" || cfg.Contexts[0].SandboxAPIKey != "file-key" {
+		t.Errorf("redacted %+v, original %+v", red, cfg)
+	}
+}
+
 func TestResolve_NoContext(t *testing.T) {
 	s, err := Resolve(&Config{}, "", env(map[string]string{"EMMA_CLIENT_ID": "id"}))
 	if err != nil || s.Context != "" || s.ClientID != "id" {

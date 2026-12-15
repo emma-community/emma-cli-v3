@@ -20,13 +20,15 @@
 //	                 408/425/429, an unreadable answer)
 //	6  Auth          no or wrong credentials, or the app lacks the permission
 //	                 (HTTP 401 or 403, token issue refused, unreadable token)
+//	7  CommandFailed a command run in a sandbox (emma sandbox exec) ended
+//	                 with a non-zero exit code or by a signal
 //	130, 143         interrupted by SIGINT or SIGTERM before any write was
 //	                 sent (code INTERRUPTED): nothing was ordered. After a
 //	                 write may have been sent the exit is 5, during a wait 4.
 //
 // When one error matches several rows, the first match in this order wins:
-// 5 (placement outcome), an interrupt by phase, 3, 4, 6, 2, 5 (no usable
-// answer), 1.
+// 7, 5 (placement or command outcome), an interrupt by phase, 3, 4, 6, 2, 5
+// (no usable answer), 1.
 package exitcode
 
 import (
@@ -55,6 +57,8 @@ const (
 	Timeout     = 4
 	Unknown     = 5
 	Auth        = 6
+	// CommandFailed is a command in a sandbox that ended non-zero.
+	CommandFailed = 7
 	// InterruptedSIGINT and InterruptedSIGTERM follow the shell's 128+signal
 	// convention: the process was interrupted before any write was sent.
 	InterruptedSIGINT  = 130
@@ -117,6 +121,36 @@ func (e *PendingError) Error() string { return e.Msg }
 
 // Unwrap returns the cause.
 func (e *PendingError) Unwrap() error { return e.Err }
+
+// CommandError is a command run in a sandbox that ended with a non-zero exit
+// code, or by a signal (ExitCode -1). It exits [CommandFailed]; Details carry
+// exitCode and the agent's status.
+type CommandError struct {
+	ExitCode int
+	Status   string
+}
+
+// Error names the exit code, or the status when the command did not exit.
+func (e *CommandError) Error() string {
+	if e.ExitCode < 0 {
+		return "the command did not exit by itself: " + e.Status
+	}
+	return fmt.Sprintf("the command exited with code %d", e.ExitCode)
+}
+
+// OutcomeUnknownError is a failure after a write was sent, whose outcome the
+// CLI cannot know: for example a command started in a sandbox whose output
+// stream broke. It exits [Unknown] with code OUTCOME_UNKNOWN.
+type OutcomeUnknownError struct {
+	Msg string
+	Err error
+}
+
+// Error returns the message.
+func (e *OutcomeUnknownError) Error() string { return e.Msg }
+
+// Unwrap returns the cause.
+func (e *OutcomeUnknownError) Unwrap() error { return e.Err }
 
 // AuthError is a local authentication failure, such as no credentials at all.
 type AuthError struct{ Err error }
@@ -203,9 +237,14 @@ func Of(err error) int {
 	if err == nil {
 		return OK
 	}
+	if errors.As(err, new(*CommandError)) {
+		return CommandFailed
+	}
 	var placement *emma.PlacementError
 	switch {
-	case errors.As(err, &placement),
+	case errors.As(err, new(*OutcomeUnknownError)),
+		errors.As(err, new(*NoAnswerError)),
+		errors.As(err, &placement),
 		errors.Is(err, emma.ErrOutcomeUnknown),
 		errors.Is(err, emma.ErrPossiblyPlaced),
 		errors.Is(err, emma.ErrReplayConflict):
@@ -313,7 +352,7 @@ func NoWrite(err error) bool {
 	}
 	var placement *emma.PlacementError
 	var ann *Annotated
-	if errors.As(err, new(*InterruptedError)) || errors.As(err, &placement) || errors.Is(err, emma.ErrOutcomeUnknown) || errors.Is(err, emma.ErrPossiblyPlaced) ||
+	if errors.As(err, new(*InterruptedError)) || errors.As(err, new(*OutcomeUnknownError)) || errors.As(err, &placement) || errors.Is(err, emma.ErrOutcomeUnknown) || errors.Is(err, emma.ErrPossiblyPlaced) ||
 		errors.Is(err, emma.ErrReplayConflict) {
 		return false
 	}
@@ -344,6 +383,7 @@ var names = map[int]string{
 	OK:                 "OK",
 	Unknown:            CodeOutcomeUnknown,
 	Auth:               "AUTH",
+	CommandFailed:      "COMMAND_FAILED",
 	InterruptedSIGINT:  "INTERRUPTED",
 	InterruptedSIGTERM: "INTERRUPTED",
 }
@@ -373,7 +413,10 @@ func Describe(err error) Report {
 	var refused *RefusedError
 	var state *StateError
 	var pending *PendingError
+	var command *CommandError
 	switch {
+	case errors.As(err, &command):
+		r.Details = map[string]any{"exitCode": command.ExitCode, "status": command.Status}
 	case errors.As(err, &refused):
 		r.Code, r.Details = refused.Code, refused.Details
 	case errors.As(err, &state):

@@ -65,6 +65,9 @@ func TestOf(t *testing.T) {
 		{"token claims", fmt.Errorf("%w: not a JWT", emma.ErrTokenClaims), Auth},
 		{"project not listed", fmt.Errorf("%w: p", emma.ErrProjectNotListed), Auth},
 		{"auth error", &AuthError{Err: errors.New("not logged in")}, Auth},
+		{"command failed", fmt.Errorf("exec: %w", &CommandError{ExitCode: 2}), CommandFailed},
+		{"command outcome unknown", &OutcomeUnknownError{Msg: "m", Err: errors.New("stream broke")}, Unknown},
+		{"no answer of another service", &NoAnswerError{Err: errors.New("sandbox agent: unavailable")}, Unknown},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -100,6 +103,28 @@ func TestDescribe_NoAPIAnswer(t *testing.T) {
 	}
 	if got := Describe(context.DeadlineExceeded).Code; got != "TIMEOUT" {
 		t.Errorf("code %q", got)
+	}
+}
+
+func TestDescribe_Command(t *testing.T) {
+	b, _ := json.Marshal(Describe(&CommandError{ExitCode: 3, Status: "exit status 3"}))
+	want := `{"error":"the command exited with code 3","status":null,"code":"COMMAND_FAILED","details":{"exitCode":3,"status":"exit status 3"}}`
+	if string(b) != want {
+		t.Errorf("got  %s\nwant %s", b, want)
+	}
+	if got := (&CommandError{ExitCode: -1, Status: "signal: killed"}).Error(); got != "the command did not exit by itself: signal: killed" {
+		t.Errorf("signal: %q", got)
+	}
+	// A command that may have run is not "nothing was written".
+	r := Describe(&OutcomeUnknownError{Msg: "the command was started, its outcome is unknown: x", Err: errors.New("x")})
+	if r.Code != CodeOutcomeUnknown || NoWrite(&OutcomeUnknownError{}) {
+		t.Errorf("outcome unknown: %+v", r)
+	}
+	if !errors.Is(&OutcomeUnknownError{Err: context.Canceled}, context.Canceled) {
+		t.Error("OutcomeUnknownError does not unwrap")
+	}
+	if got := Describe(&NoAnswerError{Err: errors.New("x")}).Code; got != CodeNoUsableAnswer {
+		t.Errorf("no answer: %q", got)
 	}
 }
 

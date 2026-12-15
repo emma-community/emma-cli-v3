@@ -21,7 +21,15 @@ type Settings struct {
 	ClientID, ClientSecret string
 	// ProjectGroup pins the project group; uuid.Nil leaves it to the SDK.
 	ProjectGroup uuid.UUID
+	// SandboxDomain and SandboxAPIKey reach the company's sandboxes.
+	SandboxDomain, SandboxAPIKey string
 }
+
+// Environment variables of the sandbox settings; each wins over the file.
+const (
+	EnvSandboxDomain = "EMMA_SANDBOX_DOMAIN"
+	EnvSandboxAPIKey = "EMMA_SANDBOX_API_KEY"
+)
 
 // ErrNoContext is returned (wrapped) by [Resolve] for a --context that the
 // config file does not hold.
@@ -29,8 +37,9 @@ var ErrNoContext = fmt.Errorf("no such context")
 
 // Resolve selects the context called name, or the current context when name
 // is "", and lays the environment over it field by field: EMMA_CLIENT_ID,
-// EMMA_CLIENT_SECRET, EMMA_API_URL and EMMA_PROJECT_GROUP_ID each win over
-// the file. With no context selected, the environment alone decides.
+// EMMA_CLIENT_SECRET, EMMA_API_URL, EMMA_PROJECT_GROUP_ID, EMMA_SANDBOX_DOMAIN
+// and EMMA_SANDBOX_API_KEY each win over the file. With no context selected,
+// the environment alone decides.
 func Resolve(cfg *Config, name string, getenv func(string) string) (Settings, error) {
 	var s Settings
 	if name == "" {
@@ -43,6 +52,7 @@ func Resolve(cfg *Config, name string, getenv func(string) string) (Settings, er
 		}
 		s.Context, s.Contour, s.APIURL = ctx.Name, ctx.Contour, ctx.APIURL
 		s.ClientID, s.ClientSecret = ctx.ClientID, ctx.ClientSecret
+		s.SandboxDomain, s.SandboxAPIKey = ctx.SandboxDomain, ctx.SandboxAPIKey
 		if ctx.ProjectGroup != "" {
 			g, err := parseGroup(ctx.ProjectGroup)
 			if err != nil {
@@ -59,6 +69,12 @@ func Resolve(cfg *Config, name string, getenv func(string) string) (Settings, er
 	}
 	if v := getenv(emma.EnvAPIURL); v != "" {
 		s.APIURL = v
+	}
+	if v := getenv(EnvSandboxDomain); v != "" {
+		s.SandboxDomain = v
+	}
+	if v := getenv(EnvSandboxAPIKey); v != "" {
+		s.SandboxAPIKey = v
 	}
 	if v := getenv(emma.EnvProjectGroupID); v != "" {
 		g, err := parseGroup(v)
