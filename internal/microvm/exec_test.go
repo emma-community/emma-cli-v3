@@ -252,11 +252,13 @@ func TestExec_RefusedConnectLifetimeKeepsTheDefault(t *testing.T) {
 	h.fc.AwaitTimer(t, 150*time.Second)
 	h.fc.Advance(150 * time.Second)
 	// Retried every 15 s until 300 s after the connect, then at the cadence.
-	for range 10 {
-		h.fc.AwaitTimer(t, 15*time.Second)
+	// Each refresh makes two 15 s timers: its give-up, then, once answered,
+	// the retry.
+	for i := 1; i <= 10; i++ {
+		h.fc.AwaitCreated(t, 15*time.Second, 2*i)
 		h.fc.Advance(15 * time.Second)
 	}
-	h.fc.AwaitTimer(t, 150*time.Second)
+	h.fc.AwaitCreated(t, 150*time.Second, 2)
 	h.rt.Push(end(0, true, "exit status 0"))
 	if _, err := r.wait(t, h); err != nil {
 		t.Fatal(err)
