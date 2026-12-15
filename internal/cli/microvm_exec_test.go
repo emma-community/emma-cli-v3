@@ -193,7 +193,8 @@ func TestMicroVMExec_PausedMidRunHint(t *testing.T) {
 	}
 }
 
-// --timeout must be a positive duration; 0 is none.
+// --timeout must be a positive duration; 0 and no flag are none: the agent
+// gets no deadline.
 func TestMicroVMExec_TimeoutFlag(t *testing.T) {
 	h, _, rt := microVMHarness(t)
 	for _, bad := range []string{"-1s", "soon"} {
@@ -204,7 +205,10 @@ func TestMicroVMExec_TimeoutFlag(t *testing.T) {
 	if r := h.run("microvm", "exec", microVMInstance, "--timeout", "0", "--", "id"); r.code != 0 {
 		t.Fatalf("--timeout 0: code %d: %s", r.code, r.err)
 	}
-	if got := rt.StartTimeouts(); len(got) != 1 || got[0] != "" {
+	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != 0 {
+		t.Fatalf("no --timeout: code %d: %s", r.code, r.err)
+	}
+	if got := rt.StartTimeouts(); len(got) != 2 || got[0] != "" || got[1] != "" {
 		t.Errorf("Connect-Timeout-Ms %q", got)
 	}
 }

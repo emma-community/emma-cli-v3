@@ -307,6 +307,37 @@ func TestExec_HungRefreshDoesNotHoldTheEnd(t *testing.T) {
 	}
 }
 
+// A refresh that answers while the command is being killed schedules no
+// next one: the kill's own waits bound the run.
+func TestExec_NoRefreshDuringAKill(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM)
+	answer := make(chan struct{})
+	h.rt.OnRefresh(func(w http.ResponseWriter, _ *http.Request) {
+		<-answer
+		w.WriteHeader(http.StatusNoContent)
+	})
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: 2 * cadence})
+	h.tick(t, 1)
+	h.fc.Advance(cadence) // the deadline, with the refresh in flight
+	eventually(t, func() bool { return len(h.rt.Signals()) == 1 }, "SIGTERM")
+	close(answer)
+	h.fc.AwaitTimer(t, microvm.KillGrace)
+	eventually(t, func() bool { return h.fc.Pending() == 1 }, "the refresh answer taken")
+	time.Sleep(20 * time.Millisecond)
+	if n := h.fc.Pending(); n != 1 {
+		t.Fatalf("%d timers armed during the kill, want only the grace", n)
+	}
+	h.fc.Advance(microvm.KillGrace)
+	if _, err := r.wait(t, h); !errors.As(err, new(*microvm.KilledError)) {
+		t.Fatalf("%T %v", err, err)
+	}
+	if got := len(h.rt.Refreshes()); got != 1 {
+		t.Errorf("%d refreshes, want 1", got)
+	}
+}
+
 // A stream that breaks after the runtime refused a refresh names that refusal;
 // without one it has no lease cause.
 func TestExec_PausedMidRun(t *testing.T) {
