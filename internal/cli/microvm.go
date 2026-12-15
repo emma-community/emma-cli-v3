@@ -190,7 +190,7 @@ func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, mi
 	// of the command's output.
 	warnings := &warningLog{}
 	warn := warnings.add
-	errOut := &syncWriter{w: a.IO.Err}
+	errOut := a.errStream()
 	if stream {
 		warn = func(msg string) { _, _ = fmt.Fprintln(errOut, "Warning: "+msg) }
 	}

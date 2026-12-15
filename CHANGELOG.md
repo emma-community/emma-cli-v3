@@ -69,8 +69,9 @@ Behaviour changes:
   stalled stderr that the warnings go to; output that arrives while the
   command is being terminated and the reader is still busy, or a last write
   the reader has not taken when the command ends, is cut short with one
-  warning. A closed pipe still ends the CLI by SIGPIPE, with no
-  signal to the command.
+  warning. When a stream stalled during the run, the final error on it is
+  waited for only briefly, so the exit code always arrives. A closed pipe
+  still ends the CLI by SIGPIPE, with no signal to the command.
 - `emma microvm exec --timeout D` is new: it terminates the command after D
   (SIGTERM, then SIGKILL 5 s later) and exits 4 `TIMEOUT` with
   `details.killed` and `details.status`; the document keeps the output.

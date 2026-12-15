@@ -262,7 +262,8 @@ emma microvm exec "$id" -o json -- sh -c 'python3 --version'
 #      Ctrl-C already terminates the command keeps exit 4/130/143 and warns
 #      that the output is cut short. A stalled stdout or stderr reader does
 #      not hold off --timeout or Ctrl-C; output during the kill is then cut
-#      short, with one warning.
+#      short, with one warning. When a stream stalled during the run, the
+#      final error on it is waited for only briefly: the exit code arrives.
 #   5 NO_USABLE_ANSWER: the connect got no usable answer, or the agent says
 #      nothing was started; a retry is not promised safe (the connect may
 #      have resumed the microVM): verify first when the command is not

@@ -303,7 +303,7 @@ command may still be running. When the CLI cannot write the command's output
 `OUTCOME_UNKNOWN` with the write error: the command may still be running or
 may have ended; a write that fails while the command
 is already being terminated (`--timeout`, Ctrl-C) keeps that exit and warns
-that the output is cut short. A stalled output reader (a pager nobody scrolls), or a stalled stderr that the warnings go to, does not hold off `--timeout`, Ctrl-C or the lifetime extensions; output that arrives while the command is being terminated and the reader is still busy, or a last write the reader has not taken when the command ends, is cut short with one warning. A closed pipe (`| head`) ends the CLI
+that the output is cut short. A stalled output reader (a pager nobody scrolls), or a stalled stderr that the warnings go to, does not hold off `--timeout`, Ctrl-C or the lifetime extensions; output that arrives while the command is being terminated and the reader is still busy, or a last write the reader has not taken when the command ends, is cut short with one warning. When a stream stalled during the run, the final error on it is waited for only briefly, so the exit code always arrives. A closed pipe (`| head`) ends the CLI
 by SIGPIPE as for any program, and then no signal is sent: the command in the
 microVM runs on.
 

@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -47,6 +48,9 @@ type App struct {
 	now func() time.Time
 	// timers, when set, makes the timers of emma microvm exec (tests).
 	timers microvm.Clock
+	// errOut is IO.Err shared by the goroutines of a run and the final error;
+	// see errStream.
+	errOut *syncWriter
 
 	configFlag  string
 	contextFlag string
@@ -151,8 +155,19 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	if perr != nil {
 		f = output.Table
 	}
-	_ = output.RenderError(a.IO.Err, f, err)
+	var doc bytes.Buffer
+	_ = output.RenderError(&doc, f, err)
+	a.errStream().writeLast(doc.Bytes())
 	return exitcode.Of(err)
+}
+
+// errStream is the error stream that a run's goroutines and the final error
+// share.
+func (a *App) errStream() *syncWriter {
+	if a.errOut == nil {
+		a.errOut = &syncWriter{w: a.IO.Err}
+	}
+	return a.errOut
 }
 
 // Root returns the command tree bound to a.
