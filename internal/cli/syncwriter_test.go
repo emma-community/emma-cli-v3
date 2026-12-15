@@ -92,3 +92,59 @@ func TestSyncWriter_WriteLastBehindAWriteThatEnds(t *testing.T) {
 		t.Errorf("stderr %q", got)
 	}
 }
+
+// safeBuffer is a bytes.Buffer that goroutines share.
+type safeBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *safeBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *safeBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Whatever holds the stream's lock when the final error comes, a warning
+// left behind the run included, writeLast waits for it only briefly; the
+// error follows once the lock is free.
+func TestSyncWriter_WriteLastWithTheLockHeld(t *testing.T) {
+	var buf safeBuffer
+	w := &syncWriter{w: &buf}
+	w.mu.Lock()
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		defer close(done)
+		w.writeLast([]byte("Error: x\n"))
+	}()
+	select {
+	case <-done:
+	case <-time.After(stalledReturn):
+		w.mu.Unlock()
+		t.Fatal("writeLast waited for the lock")
+	}
+	if took := time.Since(start); took < stalledWait {
+		t.Errorf("writeLast returned after %s, before its wait of %s", took, stalledWait)
+	}
+	w.mu.Unlock()
+	waitFor(t, func() bool { return buf.String() == "Error: x\n" }, "the error once the lock is free")
+}
+
+// Writes that ended leave the stream free: the final error is written in
+// full before writeLast returns, however slow the reader.
+func TestSyncWriter_WriteLastAfterEndedWritesIsWhole(t *testing.T) {
+	slow := &slowWriter{}
+	w := &syncWriter{w: slow}
+	_, _ = w.Write([]byte("output\n"))
+	w.writeLast([]byte("Error: x\n"))
+	if got := slow.String(); got != "output\nError: x\n" {
+		t.Errorf("stderr %q", got)
+	}
+}

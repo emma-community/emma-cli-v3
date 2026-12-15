@@ -201,15 +201,16 @@ func TestMicroVMExec_StalledTerminalTimeoutReturns(t *testing.T) {
 // A stream that never stalled is written as before, however slow its reader:
 // the whole error line, the whole documents.
 func TestMicroVMExec_SlowReaderGetsTheFinalWrites(t *testing.T) {
-	// A table run whose command fails: one error line on stderr.
+	// A table run whose command writes to stderr, then fails: its stderr,
+	// then one error line.
 	h, _, rt := microVMHarness(t)
-	rt.Stream(testutil.Run([]byte("working"), nil, 3), nil)
+	rt.Stream(testutil.Run([]byte("working"), []byte("oops\n"), 3), nil)
 	slowErr := &slowWriter{}
 	h.configure = func(a *App) { a.IO.Err = slowErr }
 	if r := h.run("microvm", "exec", microVMInstance, "--", "make"); r.code != exitcode.CommandFailed {
 		t.Fatalf("table: code %d", r.code)
 	}
-	if got := slowErr.String(); got != "Error: the command exited with code 3\n" {
+	if got := slowErr.String(); got != "oops\nError: the command exited with code 3\n" {
 		t.Errorf("table: stderr %q", got)
 	}
 

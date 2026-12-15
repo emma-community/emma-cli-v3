@@ -4,24 +4,18 @@ import (
 	"io"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
 // syncWriter lets goroutines share one writer, one write at a time: the
 // command's stderr, the warnings of its run and the final error all go to
-// the CLI's stderr. It counts the writes under way, waiting ones included:
-// one still under way when the run is over is a write the run gave up on, a
-// stalled reader.
+// the CLI's stderr.
 type syncWriter struct {
-	mu      sync.Mutex
-	w       io.Writer
-	pending atomic.Int32
+	mu sync.Mutex
+	w  io.Writer
 }
 
 func (s *syncWriter) Write(p []byte) (int, error) {
-	s.pending.Add(1)
-	defer s.pending.Add(-1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.w.Write(p)
@@ -31,14 +25,18 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 // as a run waits for its own last write.
 const stalledWait = 200 * time.Millisecond
 
-// writeLast writes p, the last write of the CLI, and drops its error as the
-// CLI does for its error output. When another write is still under way, the
-// reader stalled: p is written from a goroutine of its own, which also waits
-// for the lock, and waited for stalledWait at most, so that the exit code
-// still arrives; the process's exit ends that goroutine.
+// writeLast writes p, the CLI's final error, and drops its error as the CLI
+// does for its error output. When another write holds the stream, such as one
+// a run gave up on or a warning left behind it, p is written from a goroutine
+// of its own, which also waits for the lock, and waited for stalledWait at
+// most, so that the exit code still arrives; the process's exit ends that
+// goroutine.
 func (s *syncWriter) writeLast(p []byte) {
-	if s.pending.Load() == 0 {
-		_, _ = s.Write(p)
+	// TryLock decides and takes the stream in one step: no other write can
+	// start between a check and this write.
+	if s.mu.TryLock() {
+		defer s.mu.Unlock()
+		_, _ = s.w.Write(p)
 		return
 	}
 	done := make(chan struct{})
