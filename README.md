@@ -72,14 +72,11 @@ emma whoami
 
 ## Install from source
 
-The SDK ([`emma-go-sdk-v3`](https://github.com/emma-community/emma-go-sdk-v3))
-is still private, so building from source needs read access to it: tell Go
-not to use the public proxy for this organisation and let git authenticate to
-GitHub (for example with `gh auth setup-git`). Everyone else installs a
-release (above).
+The CLI is built on the
+[`emma-go-sdk-v3`](https://github.com/emma-community/emma-go-sdk-v3) module,
+which Go fetches like any public module.
 
 ```sh
-go env -w GOPRIVATE='github.com/emma-community/*'
 git clone https://github.com/emma-community/emma-cli-v3 && cd emma-cli-v3
 make emma          # ./emma, with the version stamped in
 ```
@@ -652,14 +649,6 @@ The push to the tap needs the Actions secret **`HOMEBREW_TAP_TOKEN`**: a
 fine-grained token with Contents read/write on `emma-community/homebrew-tap`
 only. Without it, a release tag fails at the cask step after the GitHub
 release is made.
-
-### CI
-
-CI fetches the private SDK, which the default `GITHUB_TOKEN` cannot read. The
-repository needs the Actions secret **`EMMA_SDK_READ_TOKEN`**: a token (a
-fine-grained PAT or a GitHub App token) with read access to the contents of
-`emma-community/emma-go-sdk-v3`. Until it is added, CI fails at
-`go mod tidy -diff`.
 
 ## License
 
