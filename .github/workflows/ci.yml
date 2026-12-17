@@ -9,13 +9,6 @@ on:
 permissions:
   contents: read
 
-# The SDK (github.com/emma-community/emma-go-sdk-v3) is private. The default
-# GITHUB_TOKEN reads only this repository, so the module is fetched with the
-# repository secret EMMA_SDK_READ_TOKEN: a token with read access to the SDK
-# repository's contents. See README, "CI".
-env:
-  GOPRIVATE: github.com/emma-community/*
-
 jobs:
   test:
     name: tidy · build · vet · test
@@ -24,11 +17,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Let git read the private SDK
-        shell: bash
-        env:
-          TOKEN: ${{ secrets.EMMA_SDK_READ_TOKEN }}
-        run: git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -60,11 +48,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Let git read the private SDK
-        shell: bash
-        env:
-          TOKEN: ${{ secrets.EMMA_SDK_READ_TOKEN }}
-        run: git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -81,11 +64,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Let git read the private SDK
-        shell: bash
-        env:
-          TOKEN: ${{ secrets.EMMA_SDK_READ_TOKEN }}
-        run: git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod

@@ -7,6 +7,11 @@ exit codes may change before 1.0; each change is listed under Behaviour changes.
 
 ## Unreleased
 
+- emma-go-sdk-v3 v0.4.0 → v0.5.0, the SDK's first public release. Building
+  from source no longer needs `GOPRIVATE` or access to a private repository,
+  and CI no longer reads the `EMMA_SDK_READ_TOKEN` secret. No command or
+  output changes.
+
 Behaviour changes:
 
 - Every command: writing the final error to stderr waits at most 1 s, so a

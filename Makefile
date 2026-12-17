@@ -1,6 +1,4 @@
 GO ?= go
-# The private SDK is fetched straight from GitHub, not the public proxy.
-export GOPRIVATE ?= github.com/emma-community/*
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "(devel)")
 LDFLAGS = -X github.com/emma-community/emma-cli-v3/internal/buildinfo.version=$(VERSION)
