@@ -4,11 +4,40 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/emma-community/emma-cli-v3/internal/microvm/envd/process"
 )
+
+// The padded start deadline must fit the ten-digit Connect-Timeout-Ms header;
+// the check matches the header's milliseconds and guards the duration
+// overflow.
+func TestTimeoutFits(t *testing.T) {
+	longest := time.Duration(MaxConnectTimeoutMS)*time.Millisecond - (KillGrace + KillConfirm + startDeadlineSlack)
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		want    bool
+	}{
+		{"none", 0, true},
+		{"negative", -time.Second, false},
+		{"under the limit", longest - time.Millisecond, true},
+		{"at the limit", longest, true},
+		{"a sub-millisecond over still truncates to the limit", longest + 999*time.Microsecond, true},
+		{"a millisecond over", longest + time.Millisecond, false},
+		{"past a ten-digit header on its own", time.Duration(MaxConnectTimeoutMS) * time.Millisecond, false},
+		{"overflowing", time.Duration(math.MaxInt64), false},
+	} {
+		if got := TimeoutFits(tc.timeout); got != tc.want {
+			t.Errorf("%s: TimeoutFits(%v) = %v, want %v", tc.name, tc.timeout, got, tc.want)
+		}
+	}
+	if got := startDeadline(longest).Milliseconds(); got != MaxConnectTimeoutMS {
+		t.Errorf("startDeadline(at the limit) = %d ms, want %d", got, MaxConnectTimeoutMS)
+	}
+}
 
 type writerFunc func([]byte) (int, error)
 

@@ -105,6 +105,28 @@ func (e *OutputError) Unwrap() error { return e.Err }
 // could not end.
 const startDeadlineSlack = 3 * time.Second
 
+// MaxConnectTimeoutMS is the longest start deadline the connect protocol
+// accepts in Connect-Timeout-Ms: ten digits of milliseconds.
+const MaxConnectTimeoutMS = 9_999_999_999
+
+// startDeadline is the agent's deadline for a command with timeout: the
+// timeout plus the kill's waits and the start's slack.
+func startDeadline(timeout time.Duration) time.Duration {
+	return timeout + KillGrace + KillConfirm + startDeadlineSlack
+}
+
+// TimeoutFits reports whether timeout's padded start deadline fits
+// Connect-Timeout-Ms. 0, no timeout, always fits.
+func TimeoutFits(timeout time.Duration) bool {
+	if timeout == 0 {
+		return true
+	}
+	if timeout < 0 || timeout > time.Duration(MaxConnectTimeoutMS)*time.Millisecond {
+		return false
+	}
+	return startDeadline(timeout).Milliseconds() <= MaxConnectTimeoutMS
+}
+
 // Exec runs cmd with args in sb, writing its stdout and stderr to the
 // writers as it runs. Stdin is closed. The command runs as it is, without a
 // shell: pass "sh", "-c", "…" for one.
@@ -148,8 +170,7 @@ func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []strin
 	})
 	r.authorize(req.Header())
 	if opts.Timeout > 0 {
-		agentDeadline := opts.Timeout + KillGrace + KillConfirm + startDeadlineSlack
-		req.Header().Set("Connect-Timeout-Ms", strconv.FormatInt(agentDeadline.Milliseconds(), 10))
+		req.Header().Set("Connect-Timeout-Ms", strconv.FormatInt(startDeadline(opts.Timeout).Milliseconds(), 10))
 		r.deadline = c.clock().NewTimer(opts.Timeout)
 	}
 	// The stream outlives ctx: a cancel ends the command, then the stream.

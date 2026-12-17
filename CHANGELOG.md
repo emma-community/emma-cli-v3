@@ -69,7 +69,10 @@ Behaviour changes:
   running or may have ended); before, it exited 1 and the command ran
   on. A write that fails while the command is already being terminated
   (`--timeout`, Ctrl-C) keeps that exit (4, 130, 143) and warns that the
-  output is cut short. A stalled output reader (a pager nobody scrolls) no
+  output is cut short. A write that fails on the final `-o json`/`-o yaml`
+  document keeps a confirmed outcome (exit 4, 130, 143 or 7) and adds the
+  write error to the message; a command that succeeded exits 1. A stalled
+  output reader (a pager nobody scrolls) no
   longer holds off `--timeout`, Ctrl-C or the lifetime extensions, nor does a
   stalled stderr that the warnings go to; output that arrives while the
   command is being terminated and the reader is still busy, or a last write
@@ -80,7 +83,9 @@ Behaviour changes:
 - `emma microvm exec --timeout D` is new: it terminates the command after D
   (SIGTERM, then SIGKILL 5 s later) and exits 4 `TIMEOUT` with
   `details.killed` and `details.status`; the document keeps the output.
-  There is no default limit.
+  There is no default limit. A D whose padded start deadline exceeds the
+  agent's ten-digit `Connect-Timeout-Ms` (9999999999 ms) exits 1 before the
+  microVM is connected.
 - Exit code 7 `COMMAND_FAILED` is new: `emma microvm exec` exits with it when
   the command it ran exited non-zero or by a signal.
 

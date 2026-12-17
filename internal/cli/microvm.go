@@ -63,14 +63,19 @@ The CLI keeps the microVM alive while the command runs. A refused extension
 of its lifetime is a warning (stderr; "warnings" in a -o json document,
 details.warnings in an error document), not an error. --timeout D terminates
 the command after D (SIGTERM, then SIGKILL 5 s later): exit 4 (TIMEOUT,
-details.killed). Ctrl-C or SIGTERM terminates it the same way: exit 130 or
+details.killed). D plus the kill's waits must fit the agent's ten-digit
+deadline (9999999999 ms), or the command exits 1 before connecting. Ctrl-C
+or SIGTERM terminates it the same way: exit 130 or
 143 (INTERRUPTED, details.killed); a second one ends the CLI at once, with no
 document, and the command may still run. Child processes of the command may
 still run. When the command's end is not seen after SIGKILL, the exit is 5:
 it may still be running. An output write that fails makes the CLI terminate
 the command the same way: exit 5, the command may still be running or may
 have ended; one that fails while the command is already being terminated
-keeps that exit and warns that the output is cut short. A closed pipe
+keeps that exit and warns that the output is cut short. A write that fails
+on the final -o json or -o yaml document keeps a confirmed exit (4, 130, 143,
+7) and adds the write error to the message; a command that succeeded exits 1
+with the write error. A closed pipe
 (| head) ends the CLI by SIGPIPE: no signal is sent, the command runs on.
 Needs READ on the instance and the microVM settings (emma microvm --help).`,
 		Example: `  emma microvm exec 5b9c… -- echo ok
@@ -88,6 +93,10 @@ Needs READ on the instance and the microVM settings (emma microvm --help).`,
 			}
 			if timeout < 0 {
 				return exitcode.Usagef("--timeout %s: want a positive duration, or 0 for none", timeout)
+			}
+			if !microvm.TimeoutFits(timeout) {
+				return exitcode.Usagef("--timeout %s: too long: with the kill's waits the agent's deadline exceeds %d ms",
+					timeout, microvm.MaxConnectTimeoutMS)
 			}
 			s, err := a.settings()
 			if err != nil {
@@ -214,22 +223,30 @@ func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, mi
 	} else if err != nil {
 		return withWarnings(microVMError(ctx, err), warnings.all())
 	}
-	if !stream {
-		if err := a.render(output.View{Data: execResult{
-			InstanceID: in.ProductInstanceId.String(), MicroVMID: microVMID, ExitCode: res.ExitCode,
-			Stdout: string(stdout.Bytes()), Stderr: string(stderr.Bytes()),
-			Truncated: stdout.Truncated() || stderr.Truncated(), Warnings: warnings.all(),
-		}}); err != nil {
-			return err
-		}
+	var outcome error
+	switch {
+	case killed != nil:
+		outcome = killedError(ctx, killed, timeout)
+	case !res.Exited || res.ExitCode != 0:
+		outcome = &exitcode.CommandError{ExitCode: res.ExitCode, Status: statusOf(res)}
 	}
-	if killed != nil {
-		return killedError(ctx, killed, timeout)
+	if stream {
+		return outcome
 	}
-	if !res.Exited || res.ExitCode != 0 {
-		return &exitcode.CommandError{ExitCode: res.ExitCode, Status: statusOf(res)}
+	rerr := a.render(output.View{Data: execResult{
+		InstanceID: in.ProductInstanceId.String(), MicroVMID: microVMID, ExitCode: res.ExitCode,
+		Stdout: string(stdout.Bytes()), Stderr: string(stderr.Bytes()),
+		Truncated: stdout.Truncated() || stderr.Truncated(), Warnings: warnings.all(),
+	}})
+	if rerr == nil {
+		return outcome
 	}
-	return nil
+	if outcome == nil {
+		return rerr
+	}
+	// A write failure of the final document keeps the confirmed outcome
+	// (exit 4/130/143/7, details.killed) and adds the write error to it.
+	return errors.Join(outcome, rerr)
 }
 
 // withWarnings adds the warnings collected under -o json and -o yaml to the

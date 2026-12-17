@@ -250,6 +250,7 @@ emma microvm exec "$id" -o json -- sh -c 'python3 --version'
 #   4 TIMEOUT (--timeout D only): the command ran past D and was terminated
 #      (SIGTERM, SIGKILL 5 s later); details.killed, details.status; the
 #      document on stdout keeps its output. Child processes may still run.
+#      A D whose padded deadline passes 9999999999 ms exits 1 before connect.
 #   130/143 INTERRUPTED, details.killed: Ctrl-C/SIGTERM terminated the
 #      command in the microVM the same way. A second Ctrl-C/SIGTERM during
 #      that ends the CLI at once (shell status 130/143): no document, no
@@ -262,7 +263,10 @@ emma microvm exec "$id" -o json -- sh -c 'python3 --version'
 #      the command; it may still be running or may have ended: check
 #      before running it again. A write that fails while --timeout or
 #      Ctrl-C already terminates the command keeps exit 4/130/143 and warns
-#      that the output is cut short. A stalled stdout or stderr reader does
+#      that the output is cut short; one that fails on the final -o json or
+#      -o yaml document keeps a confirmed exit (4/130/143/7) and adds the
+#      write error to the message (with exit 0 the write error is exit 1).
+#      A stalled stdout or stderr reader does
 #      not hold off --timeout or Ctrl-C; output during the kill is then cut
 #      short, with one warning. Its warnings on stderr, the connect's
 #      included, and the final error are each waited for at most 1 s: none

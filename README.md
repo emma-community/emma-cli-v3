@@ -292,7 +292,9 @@ the document's `warnings`, or in `details.warnings` of the error document
 when the run fails); the runtime may then pause the microVM, which breaks the
 stream: exit 5 `OUTCOME_UNKNOWN`, and the message says so. `--timeout D` ends the command
 after D: SIGTERM, then SIGKILL 5 s later; exit 4 `TIMEOUT` with
-`details.killed` true and the output it wrote. Ctrl-C or SIGTERM to the CLI
+`details.killed` true and the output it wrote. D plus the kill's waits must
+fit the agent's ten-digit deadline (9999999999 ms), or the command exits 1
+before the microVM is connected. Ctrl-C or SIGTERM to the CLI
 terminates the command the same way: exit 130 or 143 `INTERRUPTED` with
 `details.killed`. A second Ctrl-C or SIGTERM while the command is being
 terminated ends the CLI at once: no document, no `details.killed`, and the
@@ -303,7 +305,12 @@ command may still be running. When the CLI cannot write the command's output
 `OUTCOME_UNKNOWN` with the write error: the command may still be running or
 may have ended; a write that fails while the command
 is already being terminated (`--timeout`, Ctrl-C) keeps that exit and warns
-that the output is cut short. A stalled output reader (a pager nobody scrolls), or a stalled stderr that the warnings go to, does not hold off `--timeout`, Ctrl-C or the lifetime extensions; output that arrives while the command is being terminated and the reader is still busy, or a last write the reader has not taken when the command ends, is cut short with one warning. Its warnings on stderr, the connect's included, are each waited for at most 1 s, as the final error is (see below): no warning or error of the CLI's own holds back the exit code. A closed pipe (`| head`) ends the CLI
+that the output is cut short. A write that fails on the final `-o json` or
+`-o yaml` document keeps a confirmed outcome (exit 4, 130, 143 or 7, with
+its details) and adds the write error to the error message; a command that
+succeeded exits 1 with the write error. A stalled output reader (a pager
+nobody scrolls), or a stalled stderr that the warnings go to, does not hold
+off `--timeout`, Ctrl-C or the lifetime extensions; output that arrives while the command is being terminated and the reader is still busy, or a last write the reader has not taken when the command ends, is cut short with one warning. Its warnings on stderr, the connect's included, are each waited for at most 1 s, as the final error is (see below): no warning or error of the CLI's own holds back the exit code. A closed pipe (`| head`) ends the CLI
 by SIGPIPE as for any program, and then no signal is sent: the command in the
 microVM runs on.
 
