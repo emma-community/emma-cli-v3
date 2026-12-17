@@ -292,7 +292,8 @@ the document's `warnings`, or in `details.warnings` of the error document
 when the run fails); the runtime may then pause the microVM, which breaks the
 stream: exit 5 `OUTCOME_UNKNOWN`, and the message says so. `--timeout D` ends the command
 after D: SIGTERM, then SIGKILL 5 s later; exit 4 `TIMEOUT` with
-`details.killed` true and the output it wrote. D plus the kill's waits must
+`details.killed` true and the output it wrote. The timeout plus the kill's
+reserve (the 5 s grace, the 2 s confirm and the 3 s start slack: 10 s) must
 fit the agent's ten-digit deadline (9999999999 ms), or the command exits 1
 before the microVM is connected. Ctrl-C or SIGTERM to the CLI
 terminates the command the same way: exit 130 or 143 `INTERRUPTED` with

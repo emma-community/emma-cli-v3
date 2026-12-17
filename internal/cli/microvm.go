@@ -63,9 +63,10 @@ The CLI keeps the microVM alive while the command runs. A refused extension
 of its lifetime is a warning (stderr; "warnings" in a -o json document,
 details.warnings in an error document), not an error. --timeout D terminates
 the command after D (SIGTERM, then SIGKILL 5 s later): exit 4 (TIMEOUT,
-details.killed). D plus the kill's waits must fit the agent's ten-digit
-deadline (9999999999 ms), or the command exits 1 before connecting. Ctrl-C
-or SIGTERM terminates it the same way: exit 130 or
+details.killed). The timeout plus the kill's reserve (the 5 s kill grace,
+the 2 s confirm and the 3 s start slack: 10 s) must fit the agent's
+ten-digit deadline (9999999999 ms), or the command exits 1 before
+connecting. Ctrl-C or SIGTERM terminates it the same way: exit 130 or
 143 (INTERRUPTED, details.killed); a second one ends the CLI at once, with no
 document, and the command may still run. Child processes of the command may
 still run. When the command's end is not seen after SIGKILL, the exit is 5:
@@ -95,7 +96,7 @@ Needs READ on the instance and the microVM settings (emma microvm --help).`,
 				return exitcode.Usagef("--timeout %s: want a positive duration, or 0 for none", timeout)
 			}
 			if !microvm.TimeoutFits(timeout) {
-				return exitcode.Usagef("--timeout %s: too long: with the kill's waits the agent's deadline exceeds %d ms",
+				return exitcode.Usagef("--timeout %s: too long: the timeout plus the kill's reserve (10 s) exceeds the agent's %d ms deadline",
 					timeout, microvm.MaxConnectTimeoutMS)
 			}
 			s, err := a.settings()
@@ -242,11 +243,12 @@ func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, mi
 		return outcome
 	}
 	if outcome == nil {
-		return rerr
+		return withWarnings(rerr, warnings.all())
 	}
 	// A write failure of the final document keeps the confirmed outcome
-	// (exit 4/130/143/7, details.killed) and adds the write error to it.
-	return errors.Join(outcome, rerr)
+	// (exit 4/130/143/7, details.killed) and adds the write error to it; the
+	// warnings collected during the run stay in details.warnings.
+	return withWarnings(errors.Join(outcome, rerr), warnings.all())
 }
 
 // withWarnings adds the warnings collected under -o json and -o yaml to the

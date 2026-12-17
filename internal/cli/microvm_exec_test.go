@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -246,9 +247,95 @@ func TestMicroVMExec_WarningsInTheErrorDocument(t *testing.T) {
 	}
 }
 
+// Warnings collected during the run stay in the error document when the
+// final -o json or -o yaml document cannot be written: details.warnings
+// beside the confirmed outcome or the write error alone.
+func TestMicroVMExec_WarningsOnRenderFailure(t *testing.T) {
+	refused := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) }
+	checkWarnings := func(t *testing.T, details map[string]any) {
+		t.Helper()
+		w, _ := details["warnings"].([]any)
+		if len(w) != 1 {
+			t.Fatalf("warnings %v in details %v: want the one refused refresh", w, details)
+		}
+		if s, _ := w[0].(string); !strings.Contains(s, "refused to extend the microVM lifetime") || !strings.Contains(s, "429") {
+			t.Errorf("warning %q: want the 429 refusal", w[0])
+		}
+	}
+	for _, format := range []string{"json", "yaml"} {
+		t.Run("success "+format, func(t *testing.T) {
+			h, _, rt, fc := clockedHarness(t)
+			clock := h.configure
+			h.configure = func(a *App) {
+				clock(a)
+				a.IO.Out = failingWriter{syscall.ENOSPC}
+			}
+			rt.OnRefresh(refused)
+			ch := runAsync(h, "microvm", "exec", microVMInstance, "-o", format, "--", "make")
+			awaitStart(t, rt)
+			fc.AwaitTimer(t, fixtureCadence)
+			fc.Advance(fixtureCadence)
+			fc.AwaitCreated(t, fixtureRetry, 2) // the refusal was taken
+			rt.Push(endEvent(0, true, "exit status 0"))
+			r := awaitRun(t, ch)
+			doc := decodeDocument(t, r.err)
+			d, _ := doc["details"].(map[string]any)
+			msg, _ := doc["error"].(string)
+			if r.code != exitcode.Usage || doc["code"] != "USAGE" || !strings.Contains(msg, "no space left on device") {
+				t.Errorf("code %d, document %v", r.code, doc)
+			}
+			checkWarnings(t, d)
+		})
+		t.Run("timeout kill "+format, func(t *testing.T) {
+			h, _, rt, fc := clockedHarness(t)
+			clock := h.configure
+			h.configure = func(a *App) {
+				clock(a)
+				a.IO.Out = failingWriter{syscall.ENOSPC}
+			}
+			rt.OnRefresh(refused)
+			ch := runAsync(h, "microvm", "exec", microVMInstance, "-o", format, "--timeout", "61s", "--", "make")
+			awaitStart(t, rt)
+			fc.AwaitTimer(t, fixtureCadence)
+			fc.Advance(fixtureCadence)
+			fc.AwaitCreated(t, fixtureRetry, 2) // the refusal was taken
+			fc.Advance(time.Second)             // --timeout
+			r := awaitRun(t, ch)
+			doc := decodeDocument(t, r.err)
+			d, _ := doc["details"].(map[string]any)
+			msg, _ := doc["error"].(string)
+			if r.code != exitcode.Timeout || doc["code"] != "TIMEOUT" || d["killed"] != true || d["status"] != "signal: terminated" ||
+				!strings.Contains(msg, "--timeout 1m1s") || !strings.Contains(msg, "no space left on device") {
+				t.Errorf("code %d, document %v", r.code, doc)
+			}
+			checkWarnings(t, d)
+		})
+	}
+}
+
 type failingWriter struct{ err error }
 
 func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
+
+// failOnceWriter fails its first write with err, recording what was passed to
+// it, and sends every later write to the real stdout behind it. The harness's
+// stdout buffer stays in the path, so anything else the CLI writes to stdout
+// lands there and is read back in the test result.
+type failOnceWriter struct {
+	w       io.Writer
+	err     error
+	failed  bool
+	attempt []byte
+}
+
+func (w *failOnceWriter) Write(p []byte) (int, error) {
+	if !w.failed {
+		w.failed = true
+		w.attempt = append([]byte(nil), p...)
+		return 0, w.err
+	}
+	return w.w.Write(p)
+}
 
 // decodeDocument decodes an error document of any output format; JSON is
 // YAML.
@@ -344,15 +431,17 @@ func TestMicroVMExec_WriteErrorDuringATimeout(t *testing.T) {
 
 // A write failure of the final JSON/YAML document keeps the confirmed
 // timeout: exit 4 TIMEOUT with details.killed; the write error is added to
-// the message.
+// the message. No result document reaches stdout.
 func TestMicroVMExec_RenderErrorDuringATimeout(t *testing.T) {
 	for _, format := range []string{"json", "yaml"} {
 		t.Run(format, func(t *testing.T) {
 			h, _, rt, fc := clockedHarness(t)
+			var out *failOnceWriter
 			clock := h.configure
 			h.configure = func(a *App) {
 				clock(a)
-				a.IO.Out = failingWriter{syscall.ENOSPC}
+				out = &failOnceWriter{w: a.IO.Out, err: syscall.ENOSPC}
+				a.IO.Out = out
 			}
 			ch := runAsync(h, "microvm", "exec", microVMInstance, "-o", format, "--timeout", "2s", "--", "make")
 			fc.AwaitTimer(t, 2*time.Second)
@@ -361,6 +450,12 @@ func TestMicroVMExec_RenderErrorDuringATimeout(t *testing.T) {
 			r := awaitRun(t, ch)
 			if r.code != exitcode.Timeout {
 				t.Fatalf("code %d: %s", r.code, r.err)
+			}
+			if r.out != "" {
+				t.Errorf("stdout %q: want no result document", r.out)
+			}
+			if !out.failed || !strings.Contains(string(out.attempt), "instanceId") {
+				t.Errorf("failed write %q: want the result document", out.attempt)
 			}
 			doc := decodeDocument(t, r.err)
 			d, _ := doc["details"].(map[string]any)
@@ -426,10 +521,11 @@ func TestMicroVMExec_RenderErrorWithoutAKill(t *testing.T) {
 		exit         int32
 		code         int
 		wantCode     string
+		wantMsg      string
 		wantExitCode bool
 	}{
-		{"success", 0, exitcode.Usage, "USAGE", false},
-		{"command failed", 3, exitcode.CommandFailed, "COMMAND_FAILED", true},
+		{"success", 0, exitcode.Usage, "USAGE", "", false},
+		{"command failed", 3, exitcode.CommandFailed, "COMMAND_FAILED", "the command exited with code 3", true},
 	} {
 		for _, format := range []string{"json", "yaml"} {
 			t.Run(tc.name+" "+format, func(t *testing.T) {
@@ -442,7 +538,8 @@ func TestMicroVMExec_RenderErrorWithoutAKill(t *testing.T) {
 				}
 				doc := decodeDocument(t, r.err)
 				msg, _ := doc["error"].(string)
-				if doc["code"] != tc.wantCode || !strings.Contains(msg, "no space left on device") {
+				if doc["code"] != tc.wantCode || !strings.Contains(msg, "no space left on device") ||
+					(tc.wantMsg != "" && !strings.Contains(msg, tc.wantMsg)) {
 					t.Errorf("stderr %v", doc)
 				}
 				if tc.wantExitCode {
@@ -528,11 +625,18 @@ func TestMicroVMExec_TimeoutLimit(t *testing.T) {
 	}
 
 	// One millisecond more pads to 1e10, an eleven-digit header: refused
-	// before the VM is resumed.
-	h, _, rt := microVMHarness(t)
+	// before the API is called or the VM is resumed.
+	h, gw, rt := microVMHarness(t)
 	r := h.run("microvm", "exec", microVMInstance, "--timeout", "9999990000ms", "--", "id")
-	if r.code != exitcode.Usage || !strings.Contains(r.err, "--timeout") || !strings.Contains(r.err, "9999999999") {
+	if r.code != exitcode.Usage || !strings.Contains(r.err, "--timeout") || !strings.Contains(r.err, "9999999999") ||
+		!strings.Contains(r.err, "kill's reserve") {
 		t.Errorf("over the limit: code %d: %s", r.code, r.err)
+	}
+	if got := gw.Requests("GET", "{scope}/product-instances/"+microVMInstance); len(got) != 0 {
+		t.Errorf("read the instance before refusing the timeout: %v", got)
+	}
+	if got := gw.UserAgents(); len(got) != 0 {
+		t.Errorf("called the API before refusing the timeout: %d requests", len(got))
 	}
 	if got := rt.ConnectBodies(); len(got) != 0 {
 		t.Errorf("connected before refusing the timeout: %q", got)
