@@ -1819,7 +1819,7 @@ const file_process_process_proto_rawDesc = "" +
 	"SendSignal\x12\x1a.process.SendSignalRequest\x1a\x1b.process.SendSignalResponse\x12E\n" +
 	"\n" +
 	"CloseStdin\x12\x1a.process.CloseStdinRequest\x1a\x1b.process.CloseStdinResponseB\x9c\x01\n" +
-	"\vcom.processB\fProcessProtoP\x01ZCgithub.com/emma-community/emma-cli-v3/internal/sandbox/envd/process\xa2\x02\x03PXX\xaa\x02\aProcess\xca\x02\aProcess\xe2\x02\x13Process\\GPBMetadata\xea\x02\aProcessb\x06proto3"
+	"\vcom.processB\fProcessProtoP\x01ZCgithub.com/emma-community/emma-cli-v3/internal/microvm/envd/process\xa2\x02\x03PXX\xaa\x02\aProcess\xca\x02\aProcess\xe2\x02\x13Process\\GPBMetadata\xea\x02\aProcessb\x06proto3"
 
 var (
 	file_process_process_proto_rawDescOnce sync.Once

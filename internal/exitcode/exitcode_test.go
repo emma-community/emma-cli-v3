@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -67,7 +68,7 @@ func TestOf(t *testing.T) {
 		{"auth error", &AuthError{Err: errors.New("not logged in")}, Auth},
 		{"command failed", fmt.Errorf("exec: %w", &CommandError{ExitCode: 2}), CommandFailed},
 		{"command outcome unknown", &OutcomeUnknownError{Msg: "m", Err: errors.New("stream broke")}, Unknown},
-		{"no answer of another service", &NoAnswerError{Err: errors.New("sandbox agent: unavailable")}, Unknown},
+		{"no answer of another service", &NoAnswerError{Err: errors.New("microVM agent: unavailable")}, Unknown},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -375,5 +376,36 @@ func TestDescribe_AnnotatedExtra(t *testing.T) {
 	}
 	if !NoWrite(apiErr(503, "/v2/orders/x")) {
 		t.Error("a bare 503 read is a no-write error")
+	}
+}
+
+func TestOf_CommandTimeout(t *testing.T) {
+	err := fmt.Errorf("exec: %w", &CommandTimeoutError{Msg: "the command ran past --timeout 1s and was terminated", Status: "signal: terminated"})
+	if got := Of(err); got != Timeout {
+		t.Fatalf("Of = %d, want %d", got, Timeout)
+	}
+	if NoWrite(err) {
+		t.Error("a terminated command is no 'nothing written'")
+	}
+	r := Describe(err)
+	want := map[string]any{"killed": true, "status": "signal: terminated"}
+	if r.Code != "TIMEOUT" || !reflect.DeepEqual(r.Details, want) {
+		t.Errorf("report %+v", r)
+	}
+}
+
+func TestOf_KilledPhase(t *testing.T) {
+	for sig, want := range map[os.Signal]int{os.Interrupt: InterruptedSIGINT, syscall.SIGTERM: InterruptedSIGTERM} {
+		err := &InterruptedError{Signal: sig, Phase: Killed, Msg: "interrupted", Err: context.Canceled}
+		if got := Of(err); got != want {
+			t.Errorf("%v: Of = %d, want %d", sig, got, want)
+		}
+		r := Describe(err)
+		if r.Code != "INTERRUPTED" || !reflect.DeepEqual(r.Details, map[string]any{"killed": true}) {
+			t.Errorf("%v: report %+v", sig, r)
+		}
+	}
+	if r := Describe(&InterruptedError{Phase: BeforeWrite, Err: context.Canceled}); r.Details != nil {
+		t.Errorf("an interrupt before any write has no details: %+v", r.Details)
 	}
 }

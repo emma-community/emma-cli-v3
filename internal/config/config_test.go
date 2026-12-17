@@ -193,23 +193,23 @@ func TestResolve_EnvOverFile(t *testing.T) {
 	}
 }
 
-func TestResolve_Sandbox(t *testing.T) {
+func TestResolve_MicroVM(t *testing.T) {
 	cfg := &Config{CurrentContext: "dev", Contexts: []Context{
-		{Name: "dev", SandboxDomain: "file.example", SandboxAPIKey: "file-key"},
+		{Name: "dev", MicroVMDomain: "file.example", MicroVMAPIKey: "file-key"},
 	}}
 	s, _ := Resolve(cfg, "", env(nil))
-	if s.SandboxDomain != "file.example" || s.SandboxAPIKey != "file-key" {
+	if s.MicroVMDomain != "file.example" || s.MicroVMAPIKey != "file-key" {
 		t.Errorf("file: %+v", s)
 	}
-	s, _ = Resolve(cfg, "", env(map[string]string{EnvSandboxAPIKey: "env-key"}))
-	if s.SandboxDomain != "file.example" || s.SandboxAPIKey != "env-key" {
+	s, _ = Resolve(cfg, "", env(map[string]string{EnvMicroVMAPIKey: "env-key"}))
+	if s.MicroVMDomain != "file.example" || s.MicroVMAPIKey != "env-key" {
 		t.Errorf("key from env: %+v", s)
 	}
-	s, _ = Resolve(&Config{}, "", env(map[string]string{EnvSandboxDomain: "env.example", EnvSandboxAPIKey: "env-key"}))
-	if s.SandboxDomain != "env.example" || s.SandboxAPIKey != "env-key" {
+	s, _ = Resolve(&Config{}, "", env(map[string]string{EnvMicroVMDomain: "env.example", EnvMicroVMAPIKey: "env-key"}))
+	if s.MicroVMDomain != "env.example" || s.MicroVMAPIKey != "env-key" {
 		t.Errorf("env only: %+v", s)
 	}
-	if red := cfg.Redacted(); red.Contexts[0].SandboxAPIKey != "REDACTED" || cfg.Contexts[0].SandboxAPIKey != "file-key" {
+	if red := cfg.Redacted(); red.Contexts[0].MicroVMAPIKey != "REDACTED" || cfg.Contexts[0].MicroVMAPIKey != "file-key" {
 		t.Errorf("redacted %+v, original %+v", red, cfg)
 	}
 }

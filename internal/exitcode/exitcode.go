@@ -13,18 +13,23 @@
 //	4  Timeout       the wait ended while the order (or resource) was still
 //	                 running, or the user interrupted a wait, or the order
 //	                 stayed accept_failed past the grace period; the order
-//	                 was placed and may still finish: do not order again
+//	                 was placed and may still finish: do not order again.
+//	                 Also a command run in a microVM that ran past its
+//	                 --timeout and was terminated (details.killed)
 //	5  Unknown       a write may or may not have been placed (OUTCOME_UNKNOWN,
 //	                 details.idempotencyKey), or the API gave no usable answer
 //	                 and nothing was written (NO_USABLE_ANSWER: 5xx, network,
 //	                 408/425/429, an unreadable answer)
 //	6  Auth          no or wrong credentials, or the app lacks the permission
 //	                 (HTTP 401 or 403, token issue refused, unreadable token)
-//	7  CommandFailed a command run in a sandbox (emma sandbox exec) ended
+//	7  CommandFailed a command run in a microVM (emma microvm exec) ended
 //	                 with a non-zero exit code or by a signal
 //	130, 143         interrupted by SIGINT or SIGTERM before any write was
 //	                 sent (code INTERRUPTED): nothing was ordered. After a
 //	                 write may have been sent the exit is 5, during a wait 4.
+//	                 Also a command run in a microVM that the CLI terminated
+//	                 on the signal and saw end (details.killed); one whose
+//	                 end it did not see is 5
 //
 // When one error matches several rows, the first match in this order wins:
 // 7, 5 (placement or command outcome), an interrupt by phase, 3, 4, 6, 2, 5
@@ -57,7 +62,7 @@ const (
 	Timeout     = 4
 	Unknown     = 5
 	Auth        = 6
-	// CommandFailed is a command in a sandbox that ended non-zero.
+	// CommandFailed is a command in a microVM that ended non-zero.
 	CommandFailed = 7
 	// InterruptedSIGINT and InterruptedSIGTERM follow the shell's 128+signal
 	// convention: the process was interrupted before any write was sent.
@@ -122,7 +127,7 @@ func (e *PendingError) Error() string { return e.Msg }
 // Unwrap returns the cause.
 func (e *PendingError) Unwrap() error { return e.Err }
 
-// CommandError is a command run in a sandbox that ended with a non-zero exit
+// CommandError is a command run in a microVM that ended with a non-zero exit
 // code, or by a signal (ExitCode -1). It exits [CommandFailed]; Details carry
 // exitCode and the agent's status.
 type CommandError struct {
@@ -139,7 +144,7 @@ func (e *CommandError) Error() string {
 }
 
 // OutcomeUnknownError is a failure after a write was sent, whose outcome the
-// CLI cannot know: for example a command started in a sandbox whose output
+// CLI cannot know: for example a command started in a microVM whose output
 // stream broke. It exits [Unknown] with code OUTCOME_UNKNOWN.
 type OutcomeUnknownError struct {
 	Msg string
@@ -151,6 +156,21 @@ func (e *OutcomeUnknownError) Error() string { return e.Msg }
 
 // Unwrap returns the cause.
 func (e *OutcomeUnknownError) Unwrap() error { return e.Err }
+
+// CommandTimeoutError is a command run in a microVM that the CLI terminated
+// when its --timeout ran out. It exits [Timeout] with code TIMEOUT; Details
+// carry killed and the agent's status.
+type CommandTimeoutError struct {
+	Msg    string
+	Status string
+	Err    error
+}
+
+// Error returns the message.
+func (e *CommandTimeoutError) Error() string { return e.Msg }
+
+// Unwrap returns the cause.
+func (e *CommandTimeoutError) Unwrap() error { return e.Err }
 
 // AuthError is a local authentication failure, such as no credentials at all.
 type AuthError struct{ Err error }
@@ -172,6 +192,9 @@ const (
 	Writing
 	// Waiting is after an order was placed, while waiting for it.
 	Waiting
+	// Killed is after the command a microVM ran was terminated on the
+	// user's signal: the CLI saw it end.
+	Killed
 )
 
 // InterruptedError is a command ended by the user (SIGINT, SIGTERM). Its
@@ -256,7 +279,7 @@ func Of(err error) int {
 		return interrupted.exit()
 	case errors.Is(err, context.Canceled):
 		return InterruptedSIGINT
-	case errors.Is(err, emma.ErrAcceptStalled), errors.As(err, new(*PendingError)):
+	case errors.Is(err, emma.ErrAcceptStalled), errors.As(err, new(*PendingError)), errors.As(err, new(*CommandTimeoutError)):
 		return Timeout
 	case errors.Is(err, emma.ErrOrderFailed), errors.As(err, new(*StateError)):
 		return OrderFailed
@@ -414,9 +437,12 @@ func Describe(err error) Report {
 	var state *StateError
 	var pending *PendingError
 	var command *CommandError
+	var commandTimeout *CommandTimeoutError
 	switch {
 	case errors.As(err, &command):
 		r.Details = map[string]any{"exitCode": command.ExitCode, "status": command.Status}
+	case errors.As(err, &commandTimeout):
+		r.Details = map[string]any{"killed": true, "status": commandTimeout.Status}
 	case errors.As(err, &refused):
 		r.Code, r.Details = refused.Code, refused.Details
 	case errors.As(err, &state):
@@ -439,6 +465,9 @@ func Describe(err error) Report {
 	var interrupted *InterruptedError
 	if errors.As(err, &interrupted) && interrupted.OrderID != uuid.Nil {
 		addDetails(&r, map[string]any{"orderId": interrupted.OrderID})
+	}
+	if interrupted != nil && interrupted.Phase == Killed {
+		addDetails(&r, map[string]any{"killed": true})
 	}
 	if errors.As(err, &apiErr) {
 		status := apiErr.StatusCode

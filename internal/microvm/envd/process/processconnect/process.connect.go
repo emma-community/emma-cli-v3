@@ -11,7 +11,7 @@ import (
 	connect "connectrpc.com/connect"
 	context "context"
 	errors "errors"
-	process "github.com/emma-community/emma-cli-v3/internal/sandbox/envd/process"
+	process "github.com/emma-community/emma-cli-v3/internal/microvm/envd/process"
 	http "net/http"
 	strings "strings"
 )

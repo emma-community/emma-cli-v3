@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/emma-community/emma-cli-v3/internal/completion"
 	"github.com/emma-community/emma-cli-v3/internal/config"
 	"github.com/emma-community/emma-cli-v3/internal/exitcode"
+	"github.com/emma-community/emma-cli-v3/internal/microvm"
 	"github.com/emma-community/emma-cli-v3/internal/output"
 )
 
@@ -44,6 +46,11 @@ type App struct {
 	settleWindow time.Duration
 	// now, when set, replaces the clock an age is measured with (tests).
 	now func() time.Time
+	// timers, when set, makes the timers of emma microvm exec (tests).
+	timers microvm.Clock
+	// errOut is IO.Err shared by the goroutines of a run and the final error;
+	// see errStream.
+	errOut *syncWriter
 
 	configFlag  string
 	contextFlag string
@@ -127,8 +134,8 @@ func classify(ctx context.Context, err error) error {
 }
 
 // Run executes args and returns the exit code. Errors are written to the
-// error stream: as {error, status, code, details} under -o json or yaml,
-// else as one "Error: …" line.
+// error stream, waited for diagnosticBudget at most: as {error, status, code,
+// details} under -o json or yaml, else as one "Error: …" line.
 func Run(ctx context.Context, args []string, streams *cmdutil.IOStreams, getenv func(string) string) int {
 	return (&App{IO: streams, Getenv: getenv}).Run(ctx, args)
 }
@@ -148,8 +155,19 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	if perr != nil {
 		f = output.Table
 	}
-	_ = output.RenderError(a.IO.Err, f, err)
+	var doc bytes.Buffer
+	_ = output.RenderError(&doc, f, err)
+	a.errStream().writeDiagnostic(doc.Bytes())
 	return exitcode.Of(err)
+}
+
+// errStream is the error stream that a run's goroutines and the final error
+// share.
+func (a *App) errStream() *syncWriter {
+	if a.errOut == nil {
+		a.errOut = &syncWriter{w: a.IO.Err}
+	}
+	return a.errOut
 }
 
 // Root returns the command tree bound to a.
@@ -161,7 +179,7 @@ func (a *App) Root() *cobra.Command {
 
 Every command takes -o json for programs; exit codes are a contract
 (0 ok, 1 usage, 2 API refusal, 3 order failed, 4 timeout, 5 outcome unknown,
-6 auth, 7 command in a sandbox failed). The CLI never prompts without a
+6 auth, 7 command in a microVM failed). The CLI never prompts without a
 terminal.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -189,7 +207,7 @@ terminal.`,
 	_ = root.RegisterFlagCompletionFunc("context", completion.ContextNames(a.loadConfig, -1))
 
 	root.AddCommand(a.authCmd(), a.configCmd(), a.whoamiCmd(), a.versionCmd(), a.completionCmd(),
-		a.productCmd(), a.providerCmd(), a.planCmd(), a.applyCmd(), a.orderCmd(), a.instanceCmd(), a.presetCmd(), a.sandboxCmd())
+		a.productCmd(), a.providerCmd(), a.planCmd(), a.applyCmd(), a.orderCmd(), a.instanceCmd(), a.presetCmd(), a.microVMCmd())
 	return root
 }
 

@@ -387,40 +387,40 @@ func TestConfigCommands(t *testing.T) {
 		t.Errorf("set on unknown: %d %s", r.code, r.err)
 	}
 
-	// The sandbox key is read from stdin only and never printed.
-	if r := h.run("config", "set", "sandbox-domain", testutil.SandboxDomain); r.code != 0 {
-		t.Errorf("set sandbox-domain: %d %s", r.code, r.err)
+	// The microVM key is read from stdin only and never printed.
+	if r := h.run("config", "set", "microvm-domain", testutil.MicroVMDomain); r.code != 0 {
+		t.Errorf("set microvm-domain: %d %s", r.code, r.err)
 	}
-	if r := h.run("config", "set", "sandbox-domain", "https://x"); r.code != exitcode.Usage || !strings.Contains(r.err, "bare domain") {
-		t.Errorf("set bad sandbox-domain: %d %s", r.code, r.err)
+	if r := h.run("config", "set", "microvm-domain", "https://x"); r.code != exitcode.Usage || !strings.Contains(r.err, "bare domain") {
+		t.Errorf("set bad microvm-domain: %d %s", r.code, r.err)
 	}
-	if r := h.run("config", "set", "sandbox-api-key", testutil.SandboxAPIKey); r.code != exitcode.Usage || !strings.Contains(r.err, "pass - and the key on stdin") {
+	if r := h.run("config", "set", "microvm-api-key", testutil.MicroVMAPIKey); r.code != exitcode.Usage || !strings.Contains(r.err, "pass - and the key on stdin") {
 		t.Errorf("key as an argument: %d %s", r.code, r.err)
 	}
 	h.stdin = ""
-	if r := h.run("config", "set", "sandbox-api-key", "-"); r.code != exitcode.Usage || !strings.Contains(r.err, "stdin is empty") {
+	if r := h.run("config", "set", "microvm-api-key", "-"); r.code != exitcode.Usage || !strings.Contains(r.err, "stdin is empty") {
 		t.Errorf("empty stdin: %d %s", r.code, r.err)
 	}
-	h.stdin = testutil.SandboxAPIKey + "\n"
-	r = h.run("config", "set", "sandbox-api-key", "-", "-o", "json")
-	if m := decode(t, r.out); r.code != 0 || m["sandbox-api-key"] != "REDACTED" || m["sandbox-domain"] != testutil.SandboxDomain {
-		t.Errorf("set sandbox-api-key: %d %s %s", r.code, r.out, r.err)
+	h.stdin = testutil.MicroVMAPIKey + "\n"
+	r = h.run("config", "set", "microvm-api-key", "-", "-o", "json")
+	if m := decode(t, r.out); r.code != 0 || m["microvm-api-key"] != "REDACTED" || m["microvm-domain"] != testutil.MicroVMDomain {
+		t.Errorf("set microvm-api-key: %d %s %s", r.code, r.out, r.err)
 	}
-	if ctx := h.config().Context("dev"); ctx.SandboxAPIKey != testutil.SandboxAPIKey || ctx.SandboxDomain != testutil.SandboxDomain {
-		t.Errorf("after sandbox set: %+v", ctx)
+	if ctx := h.config().Context("dev"); ctx.MicroVMAPIKey != testutil.MicroVMAPIKey || ctx.MicroVMDomain != testutil.MicroVMDomain {
+		t.Errorf("after microVM set: %+v", ctx)
 	}
 	// On a terminal the key is typed without echo.
 	h.tty, h.password, h.stdin = true, "typed-key", ""
-	if r := h.run("config", "set", "sandbox-api-key", "-"); r.code != 0 || h.config().Context("dev").SandboxAPIKey != "typed-key" || strings.Contains(r.out+r.err, "typed-key") {
-		t.Errorf("set sandbox-api-key on a terminal: %d %s %s", r.code, r.out, r.err)
+	if r := h.run("config", "set", "microvm-api-key", "-"); r.code != 0 || h.config().Context("dev").MicroVMAPIKey != "typed-key" || strings.Contains(r.out+r.err, "typed-key") {
+		t.Errorf("set microvm-api-key on a terminal: %d %s %s", r.code, r.out, r.err)
 	}
 	h.tty, h.password = false, ""
 	for _, f := range []string{"table", "json", "yaml"} {
-		if r := h.run("config", "view", "-o", f); strings.Contains(r.out, testutil.SandboxAPIKey) || !strings.Contains(r.out, "REDACTED") {
-			t.Errorf("view -o %s leaks the sandbox key: %s", f, r.out)
+		if r := h.run("config", "view", "-o", f); strings.Contains(r.out, testutil.MicroVMAPIKey) || !strings.Contains(r.out, "REDACTED") {
+			t.Errorf("view -o %s leaks the microVM key: %s", f, r.out)
 		}
 	}
-	if r := h.run("config", "set", "sandbox-key", "x"); r.code != exitcode.Usage || !strings.Contains(r.err, "sandbox-domain, sandbox-api-key") {
+	if r := h.run("config", "set", "microvm-key", "x"); r.code != exitcode.Usage || !strings.Contains(r.err, "microvm-domain, microvm-api-key") {
 		t.Errorf("unknown key: %d %s", r.code, r.err)
 	}
 
