@@ -21,6 +21,9 @@ type Settings struct {
 	ClientID, ClientSecret string
 	// ProjectGroup pins the project group; uuid.Nil leaves it to the SDK.
 	ProjectGroup uuid.UUID
+	// Project is the project of an app whose token names none; uuid.Nil
+	// when not set.
+	Project uuid.UUID
 	// MicroVMDomain and MicroVMAPIKey reach the company's microVMs.
 	MicroVMDomain, MicroVMAPIKey string
 }
@@ -37,8 +40,8 @@ var ErrNoContext = fmt.Errorf("no such context")
 
 // Resolve selects the context called name, or the current context when name
 // is "", and lays the environment over it field by field: EMMA_CLIENT_ID,
-// EMMA_CLIENT_SECRET, EMMA_API_URL, EMMA_PROJECT_GROUP_ID, EMMA_MICROVM_DOMAIN
-// and EMMA_MICROVM_API_KEY each win over the file. With no context selected,
+// EMMA_CLIENT_SECRET, EMMA_API_URL, EMMA_PROJECT_GROUP_ID, EMMA_PROJECT_ID,
+// EMMA_MICROVM_DOMAIN and EMMA_MICROVM_API_KEY each win over the file. With no context selected,
 // the environment alone decides.
 func Resolve(cfg *Config, name string, getenv func(string) string) (Settings, error) {
 	var s Settings
@@ -59,6 +62,13 @@ func Resolve(cfg *Config, name string, getenv func(string) string) (Settings, er
 				return s, fmt.Errorf("context %q: project-group: %w", name, err)
 			}
 			s.ProjectGroup = g
+		}
+		if ctx.Project != "" && getenv(emma.EnvProjectID) == "" {
+			p, err := parseProject(ctx.Project)
+			if err != nil {
+				return s, fmt.Errorf("context %q: project: %w", name, err)
+			}
+			s.Project = p
 		}
 	}
 	if v := getenv(emma.EnvClientID); v != "" {
@@ -83,7 +93,22 @@ func Resolve(cfg *Config, name string, getenv func(string) string) (Settings, er
 		}
 		s.ProjectGroup = g
 	}
+	if v := getenv(emma.EnvProjectID); v != "" {
+		p, err := parseProject(v)
+		if err != nil {
+			return s, fmt.Errorf("%s: %w", emma.EnvProjectID, err)
+		}
+		s.Project = p
+	}
 	return s, nil
+}
+
+func parseProject(v string) (uuid.UUID, error) {
+	p, err := uuid.Parse(v)
+	if err != nil || p == uuid.Nil {
+		return uuid.Nil, fmt.Errorf("%q is not a project UUID", v)
+	}
+	return p, nil
 }
 
 func parseGroup(v string) (uuid.UUID, error) {

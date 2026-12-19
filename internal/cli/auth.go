@@ -30,7 +30,7 @@ type loginFlags struct {
 	clientID, clientSecret string
 	secretStdin            bool
 	contour, apiURL        string
-	projectGroup           string
+	projectGroup, project  string
 }
 
 func (a *App) loginCmd() *cobra.Command {
@@ -56,6 +56,7 @@ or a prompt on a terminal; without a terminal the CLI never prompts.`,
 	fl.StringVar(&f.contour, "contour", "", "emma environment: dev, staging or prod (default: the context's, else prod)")
 	fl.StringVar(&f.apiURL, "api-url", "", "API base URL including /external, instead of a contour")
 	fl.StringVar(&f.projectGroup, "project-group", "", "project group UUID, skipping its lookup")
+	fl.StringVar(&f.project, "project", "", "project UUID, for a service app without a project of its own; needs --project-group")
 	cmd.MarkFlagsMutuallyExclusive("client-secret", "client-secret-stdin")
 	cmd.MarkFlagsMutuallyExclusive("contour", "api-url")
 	_ = cmd.RegisterFlagCompletionFunc("contour", completion.Contours)
@@ -98,8 +99,16 @@ func (a *App) login(cmd *cobra.Command, f loginFlags) error {
 		}
 		ctx.ProjectGroup = f.projectGroup
 	}
+	if f.project != "" {
+		if p, err := uuid.Parse(f.project); err != nil || p == uuid.Nil {
+			return exitcode.Usagef("--project %q is not a UUID", f.project)
+		}
+		ctx.Project = f.project
+	}
 
-	s, err := config.Resolve(&config.Config{CurrentContext: name, Contexts: []config.Context{ctx}}, name, noEnv)
+	// The credentials checked are the ones saved; the project settings of the
+	// environment win over the file in every later command, so here too.
+	s, err := config.Resolve(&config.Config{CurrentContext: name, Contexts: []config.Context{ctx}}, name, a.scopeEnv)
 	if err != nil {
 		return err
 	}
@@ -196,3 +205,11 @@ func firstOf(vals ...string) string {
 }
 
 func noEnv(string) string { return "" }
+
+// scopeEnv is the environment's project and project group alone.
+func (a *App) scopeEnv(name string) string {
+	if name == emma.EnvProjectID || name == emma.EnvProjectGroupID {
+		return a.Getenv(name)
+	}
+	return ""
+}

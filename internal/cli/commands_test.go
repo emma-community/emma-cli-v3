@@ -109,6 +109,7 @@ func TestLogin_Validation(t *testing.T) {
 		{[]string{"--client-secret=x"}, "--client-id is required"},
 		{[]string{"--client-id=x", "--contour=qa", sec}, "want dev, staging or prod"},
 		{[]string{"--client-id=x", "--api-url", gw.URL(), "--project-group=nope", sec}, "not a UUID"},
+		{[]string{"--client-id=x", "--api-url", gw.URL(), "--project=nope", sec}, "--project \"nope\" is not a UUID"},
 		{[]string{"--client-id=x", "--api-url", "ftp://x", sec}, "WithBaseURL"},
 		{[]string{"--client-id=x", "--client-secret=a", "--client-secret-stdin"}, "none of the others"},
 		{[]string{"--client-id=x", "--contour=dev", "--api-url=http://x", sec}, "none of the others"},
@@ -255,6 +256,101 @@ func TestWhoami_Formats(t *testing.T) {
 	}
 }
 
+// An app granted several projects or the whole company: its token carries the
+// company and no project or level, and the gateway refuses it the project list.
+func claimlessGateway(t *testing.T) *testutil.Gateway {
+	gw := testutil.NewGateway(t)
+	gw.IssueToken(testutil.JWT(map[string]any{"companyGlobalId": gw.CompanyID.String()}))
+	gw.FailProjects(http.StatusForbidden)
+	return gw
+}
+
+func TestLogin_ClaimlessKeyNeedsProjectAndGroup(t *testing.T) {
+	gw := claimlessGateway(t)
+	project, group := uuid.New(), uuid.New()
+	login := []string{"auth", "login", "--api-url", gw.URL(), "--client-id", testutil.ClientID,
+		"--client-secret", testutil.ClientSecret}
+
+	h := newHarness(t)
+	for name, extra := range map[string][]string{
+		"neither":    nil,
+		"no group":   {"--project", project.String()},
+		"group only": {"--project-group", group.String()},
+	} {
+		r := h.run(append(login, extra...)...)
+		if r.code != exitcode.Usage || !strings.Contains(r.err, "emma config set project UUID") {
+			t.Errorf("%s: %d %s", name, r.code, r.err)
+		}
+	}
+	if _, err := os.Stat(h.cfgPath); err == nil {
+		t.Error("config written without a project")
+	}
+
+	r := h.run(append(login, "--project", project.String(), "--project-group", group.String(), "-o", "json")...)
+	if r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.err)
+	}
+	m := decode(t, r.out)
+	want := map[string]any{"companyId": gw.CompanyID.String(), "projectGroupId": group.String(),
+		"projectId": project.String(), "permissionLevel": ""}
+	for k, v := range want {
+		if m[k] != v {
+			t.Errorf("json %s = %v, want %v", k, m[k], v)
+		}
+	}
+	if ctx := h.config().Context("default"); ctx.Project != project.String() || ctx.ProjectGroup != group.String() {
+		t.Errorf("context %+v", ctx)
+	}
+	if gw.ProjectCalls() != 0 {
+		t.Error("the project list was read for an app without a project")
+	}
+
+	// The environment picks another project over the file's.
+	other := uuid.New()
+	h.env = map[string]string{"EMMA_PROJECT_ID": other.String()}
+	if m := decode(t, h.run("whoami", "-o", "json").out); m["projectId"] != other.String() {
+		t.Errorf("env project: %v", m)
+	}
+
+	// Calls go to the chosen project.
+	gw.ProjectID, gw.ProjectGroupID = other, group
+	gw.On("GET", "{scope}/orders/"+testutil.OperateOrderID, testutil.Reply(200, "order-operate-completed.json"))
+	if r := h.run("order", "get", testutil.OperateOrderID, "-o", "json"); r.code != 0 {
+		t.Errorf("order get in the chosen project: %d %s", r.code, r.err)
+	}
+	if n := len(gw.Requests("GET", "{scope}/orders/"+testutil.OperateOrderID)); n != 1 {
+		t.Errorf("requests in the chosen project: %d, want 1", n)
+	}
+}
+
+func TestLogin_ClaimlessKeyFromTheEnvironment(t *testing.T) {
+	gw := claimlessGateway(t)
+	project, group := uuid.New(), uuid.New()
+	h := newHarness(t)
+	h.env = map[string]string{"EMMA_PROJECT_ID": project.String(), "EMMA_PROJECT_GROUP_ID": group.String()}
+	r := h.run("auth", "login", "--api-url", gw.URL(), "--client-id", testutil.ClientID,
+		"--client-secret", testutil.ClientSecret, "-o", "json")
+	if m := decode(t, r.out); r.code != 0 || m["projectId"] != project.String() || m["projectGroupId"] != group.String() {
+		t.Fatalf("%d %s %s", r.code, r.out, r.err)
+	}
+	if ctx := h.config().Context("default"); ctx.Project != "" || ctx.ProjectGroup != "" {
+		t.Errorf("the environment's project was saved: %+v", ctx)
+	}
+}
+
+func TestWhoami_ProjectClaimWinsOverConfig(t *testing.T) {
+	gw := testutil.NewGateway(t)
+	h := newHarness(t)
+	h.login(gw, "dev")
+	if r := h.run("config", "set", "project", uuid.NewString()); r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.err)
+	}
+	m := decode(t, h.run("whoami", "-o", "json").out)
+	if m["projectId"] != gw.ProjectID.String() || m["permissionLevel"] != "MANAGE" {
+		t.Errorf("json %v", m)
+	}
+}
+
 func TestWhoami_EnvWinsOverFile(t *testing.T) {
 	gw := testutil.NewGateway(t)
 	h := newHarness(t)
@@ -365,20 +461,26 @@ func TestConfigCommands(t *testing.T) {
 	}
 
 	g := uuid.NewString()
-	for _, kv := range [][2]string{{"project-group", g}, {"contour", "staging"}, {"api-url", gw.URL()}} {
+	p := uuid.NewString()
+	for _, kv := range [][2]string{{"project-group", g}, {"project", p}, {"contour", "staging"}, {"api-url", gw.URL()}} {
 		if r := h.run("config", "set", kv[0], kv[1]); r.code != 0 || !strings.Contains(r.out, "set.") {
 			t.Errorf("set %s: %d %s", kv[0], r.code, r.err)
 		}
 	}
 	ctx := h.config().Context("dev")
-	if ctx.ProjectGroup != g || ctx.Contour != "staging" || ctx.APIURL != gw.URL() {
+	if ctx.ProjectGroup != g || ctx.Project != p || ctx.Contour != "staging" || ctx.APIURL != gw.URL() {
 		t.Errorf("after set: %+v", ctx)
 	}
 	r = h.run("config", "set", "project-group", "", "-o", "json")
 	if m := decode(t, r.out); r.code != 0 || m["project-group"] != nil || m["client-secret"] != "REDACTED" {
 		t.Errorf("unset group: %d %s", r.code, r.out)
 	}
-	for _, kv := range [][2]string{{"contour", "qa"}, {"project-group", "x"}, {"client-secret", "x"}} {
+	r = h.run("config", "set", "project", "", "-o", "json")
+	if m := decode(t, r.out); r.code != 0 || m["project"] != nil {
+		t.Errorf("unset project: %d %s", r.code, r.out)
+	}
+	for _, kv := range [][2]string{{"contour", "qa"}, {"project-group", "x"}, {"project", "x"},
+		{"project", uuid.Nil.String()}, {"client-secret", "x"}} {
 		if r := h.run("config", "set", kv[0], kv[1]); r.code != exitcode.Usage {
 			t.Errorf("set %v accepted", kv)
 		}

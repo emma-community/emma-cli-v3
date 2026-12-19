@@ -76,11 +76,11 @@ func (a *App) getContextsCmd() *cobra.Command {
 				if c.Name == cfg.CurrentContext {
 					cur = "*"
 				}
-				rows = append(rows, []string{cur, c.Name, firstOf(c.APIURL, c.Contour), c.ClientID, c.ProjectGroup})
+				rows = append(rows, []string{cur, c.Name, firstOf(c.APIURL, c.Contour), c.ClientID, c.ProjectGroup, c.Project})
 			}
 			return a.render(output.View{
 				Data:    output.NewList(red, 0, len(red), int64(len(red))),
-				Headers: []string{"CURRENT", "NAME", "CONTOUR/URL", "CLIENT-ID", "PROJECT-GROUP"},
+				Headers: []string{"CURRENT", "NAME", "CONTOUR/URL", "CLIENT-ID", "PROJECT-GROUP", "PROJECT"},
 				Rows:    rows,
 				Names:   contextNames(red),
 			})
@@ -119,7 +119,7 @@ func (a *App) useContextCmd() *cobra.Command {
 
 // settableKeys are the context fields `config set` edits. Credentials are
 // set only by `auth login`, which checks them.
-var settableKeys = []string{"contour", "api-url", "project-group", "microvm-domain", "microvm-api-key"}
+var settableKeys = []string{"contour", "api-url", "project-group", "project", "microvm-domain", "microvm-api-key"}
 
 func (a *App) configSetCmd() *cobra.Command {
 	return &cobra.Command{
@@ -130,6 +130,9 @@ func (a *App) configSetCmd() *cobra.Command {
   contour          dev, staging or prod; clears api-url
   api-url          API base URL including /external; "" clears it
   project-group    project group UUID; "" clears it
+  project          project UUID of a service app without a project of its
+                   own (granted several projects or the whole company); set
+                   project-group with it; "" clears it
   microvm-domain   base domain of the microVM runtime, e.g.
                    microvm.example.com; "" clears it
   microvm-api-key  your company's microVM API key, read from stdin: the
@@ -200,6 +203,13 @@ func setField(ctx *config.Context, key, value string) error {
 			}
 		}
 		ctx.ProjectGroup = value
+	case "project":
+		if value != "" {
+			if p, err := uuid.Parse(value); err != nil || p == uuid.Nil {
+				return exitcode.Usagef("project %q is not a UUID", value)
+			}
+		}
+		ctx.Project = value
 	case "microvm-domain":
 		if value != "" && !microvm.ValidDomain(value) {
 			return exitcode.Usagef("microvm-domain %q: want a bare domain such as microvm.example.com", value)
