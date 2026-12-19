@@ -98,6 +98,12 @@ emma whoami
 any other gateway (including `/external`). `--project-group` pins the project
 group and skips its lookup.
 
+A service app granted several projects, or the whole company, has no project
+of its own: name the project it acts in with `--project` and its group with
+`--project-group` (the group cannot be looked up for such an app). Use one
+context per project, or `emma config set project UUID` to switch. Its
+permission level is per project, so `whoami` shows none.
+
 ## Config
 
 The config file is `~/.emma/v3/config.yaml` (mode 0600, directory 0700: an existing wide default directory is tightened;
@@ -113,6 +119,7 @@ contexts:
     client-id: my-app
     client-secret: …
     project-group: …   # optional
+    project: …         # for an app without a project of its own
     microvm-domain: …  # optional, for emma microvm
     microvm-api-key: … # optional, for emma microvm
 ```
@@ -129,6 +136,7 @@ shows `REDACTED`).
 | `EMMA_CLIENT_SECRET`    | `client-secret`                 |
 | `EMMA_API_URL`          | `contour` / `api-url`           |
 | `EMMA_PROJECT_GROUP_ID` | `project-group`                 |
+| `EMMA_PROJECT_ID`       | `project`                       |
 | `EMMA_MICROVM_DOMAIN`   | `microvm-domain`                |
 | `EMMA_MICROVM_API_KEY`  | `microvm-api-key`               |
 | `EMMA_CONFIG`           | the config file path (`--config` wins) |
@@ -144,7 +152,7 @@ With both credential variables set, no config file is needed at all.
 | `emma config view` | print the config, secrets redacted |
 | `emma config get-contexts` | list contexts, `*` marks the current one |
 | `emma config use-context NAME` | switch the current context |
-| `emma config set KEY VALUE` | set `contour`, `api-url`, `project-group`, `microvm-domain` or `microvm-api-key` (value `-`, key on stdin) of a context |
+| `emma config set KEY VALUE` | set `contour`, `api-url`, `project-group`, `project`, `microvm-domain` or `microvm-api-key` (value `-`, key on stdin) of a context |
 | `emma whoami` | company, project group, project and permission level |
 | `emma version` | CLI, SDK and Go versions |
 | `emma completion bash\|zsh\|fish\|powershell` | shell completion script |

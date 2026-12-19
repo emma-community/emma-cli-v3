@@ -129,6 +129,10 @@ func classify(ctx context.Context, err error) error {
 			Msg: fmt.Sprintf("interrupted by %s before anything was written: nothing was ordered", sig)}
 	case exitcode.Of(err) == exitcode.Unknown && exitcode.NoWrite(err):
 		return &exitcode.NoAnswerError{Err: err}
+	case errors.Is(err, emma.ErrProjectRequired):
+		return exitcode.Usagef("%v: this service app has no project of its own; name the project and its group "+
+			"with `emma config set project UUID` and `emma config set project-group UUID`, or %s and %s",
+			err, emma.EnvProjectID, emma.EnvProjectGroupID)
 	}
 	return err
 }
@@ -261,6 +265,9 @@ func (a *App) newClient(ctx context.Context, s config.Settings) (*emma.Client, e
 	}
 	if s.ProjectGroup != uuid.Nil {
 		opts = append(opts, emma.WithProjectGroup(s.ProjectGroup))
+	}
+	if s.Project != uuid.Nil {
+		opts = append(opts, emma.WithProject(s.Project))
 	}
 	if a.HTTPClient != nil {
 		opts = append(opts, emma.WithHTTPClient(a.HTTPClient))

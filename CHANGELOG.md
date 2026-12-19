@@ -7,6 +7,18 @@ exit codes may change before 1.0; each change is listed under Behaviour changes.
 
 ## Unreleased
 
+- Service apps without a project of their own (granted several projects or
+  the whole company) work: `emma auth login --project UUID --project-group
+  UUID`, the context field `project` (`emma config set project UUID`) and
+  `EMMA_PROJECT_ID` name the project they act in. Without a project and its
+  group such an app exits 1 (USAGE) and the message names the settings; it
+  used to exit 6 (AUTH). `whoami` shows an empty permission level for it, and
+  `config get-contexts` a PROJECT column. `auth login` checks the
+  credentials with `EMMA_PROJECT_ID` and `EMMA_PROJECT_GROUP_ID` when they are
+  set, as every later command uses them; it saves neither. Apps whose token names a project
+  are unchanged; for them `project` is ignored. Needs emma-go-sdk-v3 with
+  `WithProject`.
+
 - emma-go-sdk-v3 v0.4.0 → v0.5.0, the SDK's first public release. Building
   from source no longer needs `GOPRIVATE` or access to a private repository,
   and CI no longer reads the `EMMA_SDK_READ_TOKEN` secret. No command or
