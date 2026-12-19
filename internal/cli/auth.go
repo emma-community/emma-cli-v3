@@ -204,8 +204,6 @@ func firstOf(vals ...string) string {
 	return ""
 }
 
-func noEnv(string) string { return "" }
-
 // scopeEnv is the environment's project and project group alone.
 func (a *App) scopeEnv(name string) string {
 	if name == emma.EnvProjectID || name == emma.EnvProjectGroupID {

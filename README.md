@@ -101,7 +101,8 @@ group and skips its lookup.
 A service app granted several projects, or the whole company, has no project
 of its own: name the project it acts in with `--project` and its group with
 `--project-group` (the group cannot be looked up for such an app). Use one
-context per project, or `emma config set project UUID` to switch. Its
+context per project, or `emma config set project UUID` to switch (and
+`emma config set project-group UUID` when the project is in another group). Its
 permission level is per project, so `whoami` shows none.
 
 ## Config
