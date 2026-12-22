@@ -278,11 +278,12 @@ When `exec` fails:
   408, 425, 429, 5xx or no answer there exits 5 `NO_USABLE_ANSWER` (or the
   `code` of the platform's error body, when it has one): nothing was started,
   so retrying is safe.
-- A 408, 425, 429 or 5xx answer to the command itself, a connection that broke
-  after the command was sent, or output that broke off, exits 5
-  `OUTCOME_UNKNOWN`: the command may have run, or may still be running. A
-  command that could not be sent at all (no connection) is
-  `NO_USABLE_ANSWER`.
+- A 408, 425, 429 or 5xx answer to the command itself, a 400, 404, 409 or 422
+  that does not show the platform refused it before passing it on (a bare
+  "Not Found", say), a connection that broke after the command was sent, or
+  output that broke off, exits 5 `OUTCOME_UNKNOWN`: the command may have run,
+  or may still be running. A command that could not be sent at all (no
+  connection) is `NO_USABLE_ANSWER`.
 - When the microVM's agent itself answers Unavailable or DeadlineExceeded
   before it sent anything, the exit is 5 `NO_USABLE_ANSWER`, but the message
   says only that nothing was reported as started and does not say a retry is
@@ -314,7 +315,9 @@ and the 3 s start slack: 10 s) must fit the agent's ten-digit deadline
 SIGTERM to the CLI terminates the command the same way: exit 130 or 143
 `INTERRUPTED` with `details.killed`. A second Ctrl-C or SIGTERM while the
 command is being terminated ends the CLI at once: no document, no
-`details.killed`, and the command may still be running. Only the command is
+`details.killed`, and the command may still be running. A command that catches
+SIGTERM and exits by itself keeps its own exit code when the signal was answered
+with an error or the connection broke before the answer. Only the command is
 signalled: child processes it started may still run. The exit is 5, and the
 command may still be running, when the CLI does not see it end: the platform
 refuses the signal (the microVM has reached its maximum run time or is being

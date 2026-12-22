@@ -258,8 +258,9 @@ emma microvm exec "$id" -o json -- sh -c 'python3 --version'
 #      not promised safe: verify first when the command is not idempotent.
 #   5 OUTCOME_UNKNOWN: the command was sent and no clear answer came, or its
 #      output broke off, among others because the platform cuts the connection
-#      after 1 hour; it may have run or still be running. Check its effect
-#      before running it again.
+#      after 1 hour; it may have run or still be running. .status may be a
+#      4xx, also 404: it does not show that nothing was started or that the
+#      microVM is gone. Check its effect before running it again.
 #   4 TIMEOUT (--timeout D only): the command ran past D and was terminated
 #      (SIGTERM, SIGKILL 5 s later); details.killed, details.status; the
 #      document on stdout keeps its output. Child processes may still run.

@@ -82,33 +82,27 @@ func answers(t *testing.T, h http.HandlerFunc, admission, start report) {
 	})
 }
 
-// A refusal of the gateway or the broker means the same for the admission
-// and for the start: nothing was started. The server's message comes first,
-// what to do about it after it.
+// An answer that shows the gateway itself refused the call means the same for
+// the admission and for the start: nothing was started. The server's message
+// comes first, what to do about it after it.
 func TestMicroVMExec_Refused(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		h    http.HandlerFunc
 		want report
 	}{
-		{"bad request", testutil.Reply(http.StatusBadRequest, `{"code":"BAD_REQUEST","message":"malformed"}`),
-			report{exitcode.APIRefusal, "BAD_REQUEST", 400, []string{"malformed"}}},
 		{"token refused", testutil.Reply(http.StatusUnauthorized, `{"code":"UNAUTHORIZED","message":"expired"}`),
 			report{exitcode.Auth, "UNAUTHORIZED", 401, []string{"expired"}}},
 		{"no OPERATE", testutil.OperateNotAllowed, report{exitcode.Auth, "FORBIDDEN", 403, []string{"Access denied", hintOperate}}},
-		{"instance deleted", testutil.InstanceNotFound,
+		{"404, instance deleted", testutil.InstanceNotFound,
 			report{exitcode.APIRefusal, "NOT_FOUND", 404, []string{"Product Instance not found", hintKilled}}},
-		{"sandbox deleted", testutil.SandboxNotFound,
+		{"404, sandbox deleted", testutil.SandboxNotFound,
 			report{exitcode.APIRefusal, "NOT_FOUND", 404, []string{"microVM sandbox not found", hintKilled}}},
-		{"conflict", testutil.Reply(http.StatusConflict, `{"code":"CONFLICT","message":"busy"}`),
-			report{exitcode.APIRefusal, "CONFLICT", 409, []string{"busy"}}},
 		{"powered off", testutil.NotPoweredOn,
 			report{exitcode.APIRefusal, "UNPROCESSABLE_CONTENT", 422, []string{"not powered on", hintNotPoweredOn}}},
 		{"paused or at its maximum run time", testutil.PausedOrTimeUp,
 			report{exitcode.APIRefusal, "UNPROCESSABLE_CONTENT", 422, []string{"the microVM is paused or has reached its maximum run time"}}},
 		{"no sandbox yet", testutil.NoSandboxYet, report{exitcode.APIRefusal, "UNPROCESSABLE_CONTENT", 422, nil}},
-		{"the proxy's own 404 has no code and no hint", testutil.ProxyFailure(http.StatusNotFound),
-			report{exitcode.APIRefusal, "UNKNOWN", 404, []string{"Not Found"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { answers(t, tc.h, tc.want, tc.want) })
 	}
@@ -117,6 +111,31 @@ func TestMicroVMExec_Refused(t *testing.T) {
 	rt.OnAdmission(testutil.PausedOrTimeUp)
 	if r := h.run("microvm", "exec", microVMInstance, "--", "make"); strings.Contains(r.err, "resume") || strings.Contains(r.err, hintKilled) {
 		t.Errorf("stderr %q", r.err)
+	}
+}
+
+// A 4xx that does not show who refused the call may come after the gateway
+// forwarded it: to the admission it is a refusal, but to the start it leaves the
+// outcome unknown. A 404 of this kind does not say that the microVM is gone.
+func TestMicroVMExec_UnprovableRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		h      http.HandlerFunc
+		status int
+		code   string
+		msg    string
+	}{
+		{"400", testutil.ForwardedRefusal(http.StatusBadRequest), 400, "BAD_REQUEST", "Action rejected: Bad Request"},
+		{"404", testutil.ForwardedRefusal(http.StatusNotFound), 404, "NOT_FOUND", "Not Found"},
+		{"404 without a code", testutil.ProxyFailure(http.StatusNotFound), 404, "UNKNOWN", "Not Found"},
+		{"409", testutil.ForwardedRefusal(http.StatusConflict), 409, "CONFLICT", "Action rejected: Conflict"},
+		{"422", testutil.ForwardedRefusal(http.StatusUnprocessableEntity), 422, "UNPROCESSABLE_CONTENT", "Action rejected: Unprocessable Content"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answers(t, tc.h,
+				report{exitcode.APIRefusal, tc.code, tc.status, []string{tc.msg}},
+				report{exitcode.Unknown, exitcode.CodeOutcomeUnknown, tc.status, []string{tc.msg, hintMaybePaused}})
+		})
 	}
 }
 

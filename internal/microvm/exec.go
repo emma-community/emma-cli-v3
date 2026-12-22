@@ -48,8 +48,9 @@ const (
 	KilledByOutput
 )
 
-// KilledError is a command that ended after the CLI signalled it. Result is
-// how it ended.
+// KilledError is a command that ended after the CLI signalled it: by a signal,
+// or in any way once the agent took the CLI's signal or did not answer it in
+// time. Result is how it ended.
 type KilledError struct {
 	Reason KillReason
 	Result *Result
@@ -141,7 +142,8 @@ func TimeoutFits(timeout time.Duration) bool {
 // every half lease (see [ExecOptions.Lease]). A cancel of ctx or the end of
 // opts.Timeout ends the command: SIGTERM, then SIGKILL after [KillGrace]; its
 // end is then a [KilledError], or an [UnkilledError] when the CLI did not
-// see it end.
+// see it end. A command that exited by itself keeps its own [Result] when each
+// signal was answered with an error or the connection broke before the answer.
 //
 // A reader that does not keep up sets the pace of the command's output, but
 // holds off neither the end of opts.Timeout, a cancel nor the lifetime
@@ -202,7 +204,7 @@ type item struct {
 }
 
 // kill is the CLI ending the command. accepted reports whether the agent
-// took a signal, or may have; err is the last signal's error.
+// took a signal, or did not answer it in time; err is the last signal's error.
 type kill struct {
 	reason   KillReason
 	accepted bool
@@ -372,7 +374,10 @@ func (r *run) take(ctx context.Context, it item) (res *Result, done bool, err er
 	r.started = true
 	if end := it.ev.GetEnd(); end != nil {
 		res := &Result{ExitCode: int(end.GetExitCode()), Exited: end.GetExited(), Status: end.GetStatus(), Error: end.GetError()}
-		if r.kill != nil && r.kill.accepted {
+		// An end by a signal is the kill's even when no signal was confirmed: the
+		// answer may have been lost. A command that exited by itself then keeps
+		// its own result.
+		if r.kill != nil && (r.kill.accepted || !res.Exited) {
 			return nil, true, &KilledError{Reason: r.kill.reason, Result: res}
 		}
 		return res, true, nil

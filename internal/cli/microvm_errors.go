@@ -102,7 +102,7 @@ func refusalHint(e *emma.APIError) string {
 	case http.StatusForbidden:
 		return hintOperate
 	case http.StatusNotFound:
-		if strings.Contains(e.Message, "Product Instance not found") || strings.Contains(e.Message, "microVM sandbox not found") {
+		if microvm.Gone(e) {
 			return hintKilled
 		}
 	}

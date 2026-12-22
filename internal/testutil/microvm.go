@@ -68,6 +68,23 @@ func ProxyFailure(status int) http.HandlerFunc {
 	}
 }
 
+// ForwardedRefusal is the refusal of a call the gateway had forwarded, as the
+// gateway passes it on: the status is kept (400, 404, 409 or 422), and the body
+// is the gateway's own, a code and the reason phrase without details. Nothing
+// in it says whether the call took effect.
+func ForwardedRefusal(status int) http.HandlerFunc {
+	body := map[int]map[string]any{
+		http.StatusBadRequest:          envelope("BAD_REQUEST", "Action rejected: Bad Request"),
+		http.StatusNotFound:            envelope("NOT_FOUND", "Not Found"),
+		http.StatusConflict:            envelope("CONFLICT", "Action rejected: Conflict"),
+		http.StatusUnprocessableEntity: envelope("UNPROCESSABLE_CONTENT", "Action rejected: Unprocessable Content"),
+	}[status]
+	if body == nil {
+		panic(fmt.Sprintf("the gateway does not pass a %d on", status))
+	}
+	return func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, status, body) }
+}
+
 // CutConnection closes the connection without an answer.
 func CutConnection(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 

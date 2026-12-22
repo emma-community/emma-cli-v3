@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -125,15 +126,15 @@ type Result struct {
 }
 
 // failure classifies a failed start or stream. The start request was sent:
-// unless it was refused, never reached the gateway, or the agent itself
-// reported that it started nothing, the command may have started before the
-// first event.
+// unless the gateway shows that it refused it, it never reached the gateway, or
+// the agent itself reported that it started nothing, the command may have
+// started before the first event.
 func failure(ctx context.Context, err error, started bool) error {
 	var apiErr *emma.APIError
 	switch {
 	case started || ctx.Err() != nil:
 		return &StreamError{Err: err}
-	case errors.As(err, &apiErr) && refused(apiErr.StatusCode):
+	case errors.As(err, &apiErr) && refused(apiErr):
 		return apiErr
 	case reportsNothingStarted(err):
 		return &NotStartedError{Err: err}
@@ -143,15 +144,25 @@ func failure(ctx context.Context, err error, started bool) error {
 	return &StreamError{Err: err}
 }
 
-// refused reports whether an answer with status says that the gateway did not
-// pass the request on. Any other failure status may come after the agent got it.
-func refused(status int) bool {
-	switch status {
-	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
-		http.StatusConflict, http.StatusUnprocessableEntity:
+// refused reports whether e shows that the gateway did not forward the start.
+// A 401 or 403 is always the gateway's own. The other statuses may also come from
+// behind the gateway, after it forwarded the start, so they count only with what
+// the gateway's own refusals carry: a reason, or a 404 that names what is gone.
+func refused(e *emma.APIError) bool {
+	switch e.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
 		return true
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity:
+		return e.Reason() != "" || Gone(e)
 	}
 	return false
+}
+
+// Gone reports whether e is the gateway's own 404 for an instance or a microVM
+// that does not exist.
+func Gone(e *emma.APIError) bool {
+	return e.StatusCode == http.StatusNotFound &&
+		(strings.Contains(e.Message, "Product Instance not found") || strings.Contains(e.Message, "microVM sandbox not found"))
 }
 
 // reportsNothingStarted reports whether err is the agent's own error frame

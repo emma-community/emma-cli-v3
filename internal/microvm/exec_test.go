@@ -707,6 +707,63 @@ func TestExec_SignalAfterNaturalEnd(t *testing.T) {
 	}
 }
 
+// A command that ended by a signal while the CLI was ending it was killed by
+// the CLI, also when the CLI got no confirmation of its signal. One that exited
+// by itself then keeps its own result, and so does one the CLI never signalled.
+func TestExec_EndAfterAnUnconfirmedSignal(t *testing.T) {
+	bySignal, byItself := end(-1, false, "signal: terminated"), end(0, true, "exit status 0")
+	badGateway := testutil.ProxyFailure(http.StatusBadGateway)
+	for _, tc := range []struct {
+		name   string
+		answer http.HandlerFunc // to SIGTERM
+		reason microvm.KillReason
+		end    *process.ProcessEvent
+		killed bool
+	}{
+		{"timeout, 502, by signal", badGateway, microvm.KilledByTimeout, bySignal, true},
+		{"cancel, 502, by signal", badGateway, microvm.KilledByCancel, bySignal, true},
+		{"timeout, connection cut, by signal", testutil.CutConnection, microvm.KilledByTimeout, bySignal, true},
+		{"cancel, connection cut, by signal", testutil.CutConnection, microvm.KilledByCancel, bySignal, true},
+		{"timeout, 422, by signal", testutil.PausedOrTimeUp, microvm.KilledByTimeout, bySignal, true},
+		{"timeout, 502, by itself", badGateway, microvm.KilledByTimeout, byItself, false},
+		{"no kill, by signal", nil, 0, bySignal, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newExecHarness(t)
+			h.hold()
+			h.rt.FailSignals(tc.answer)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r := h.start(ctx, microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+			h.fc.AwaitTimer(t, time.Second)
+			signals := 1
+			switch tc.reason {
+			case microvm.KilledByTimeout:
+				h.fc.Advance(time.Second)
+			case microvm.KilledByCancel:
+				cancel()
+			default:
+				signals = 0
+			}
+			eventually(t, func() bool { return len(h.rt.Signals()) == signals }, "SIGTERM")
+			h.rt.Push(tc.end)
+			res, err := r.wait(t, h)
+			var killed *microvm.KilledError
+			if errors.As(err, &killed) {
+				res = killed.Result
+			} else if err != nil {
+				t.Fatalf("%T %v", err, err)
+			}
+			if (killed != nil) != tc.killed || tc.killed && killed.Reason != tc.reason {
+				t.Errorf("%T %v, want killed %v for reason %d", err, err, tc.killed, tc.reason)
+			}
+			if want := tc.end.GetEnd(); res.ExitCode != int(want.GetExitCode()) || res.Exited != want.GetExited() {
+				t.Errorf("result %+v, want %v", res, want)
+			}
+		})
+	}
+}
+
 // The first reason to kill wins: a cancel during the grace of a timeout
 // sends nothing more and keeps the timeout.
 func TestExec_FirstKillReasonWins(t *testing.T) {
