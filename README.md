@@ -291,7 +291,7 @@ When `exec` fails:
 **Long commands.** While the command runs the CLI extends the microVM's
 lifetime (its `timeoutSeconds`, 5 minutes when unset, at most 1 hour at a
 time) every half lifetime, so a long command is not paused under it; a failed
-extension is tried again an eighth of the lifetime later, never more than 15 s
+extension is tried again an eighth of the lifetime later, about 2 s at least and never more than 15 s
 later, while the last one granted lasts. A refused extension does not stop the
 command: the CLI warns once per cause ("Warning: ..." on stderr; under
 `-o json`/`-o yaml` in the document's `warnings`, or in `details.warnings`

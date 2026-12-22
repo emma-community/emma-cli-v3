@@ -61,7 +61,8 @@ func refreshRetry(lease time.Duration) time.Duration {
 // flight at a time: the next is due a half lease after it was sent. One that
 // failed, or did not answer within the retry interval, is tried again a retry
 // interval after it was sent while the lifetime the last granted extension
-// gave lasts, so that one failure does not let it run out.
+// gave lasts, so that one failure does not let it run out, unless the
+// lifetime is only a few seconds.
 type leaseKeeper struct {
 	c       *Client
 	lease   time.Duration

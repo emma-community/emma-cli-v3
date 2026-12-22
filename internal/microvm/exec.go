@@ -72,7 +72,7 @@ type UnkilledError struct {
 // Error says the command may still be running, and why.
 func (e *UnkilledError) Error() string {
 	if e.Signalled {
-		return "a signal was sent to the command but it did not end; it may still be running: " + e.Err.Error()
+		return "a signal was sent to the command but its end was not seen; it may still be running: " + e.Err.Error()
 	}
 	return "the command was not signalled (" + e.Err.Error() + "); it may still be running"
 }
