@@ -728,6 +728,7 @@ func TestExec_EndAfterAnUnconfirmedSignal(t *testing.T) {
 		{"cancel, connection cut, by signal", testutil.CutConnection, nil, microvm.KilledByCancel, bySignal, true},
 		{"timeout, 422, by signal", testutil.PausedOrTimeUp, nil, microvm.KilledByTimeout, bySignal, true},
 		{"404 to SIGTERM, by signal", noProcess, nil, microvm.KilledByTimeout, bySignal, false},
+		{"gateway's own 404 to SIGTERM, SIGKILL cut, by signal", testutil.SandboxNotFound, testutil.CutConnection, microvm.KilledByTimeout, bySignal, true},
 		{"502 to SIGTERM, 404 to SIGKILL, by signal", badGateway, noProcess, microvm.KilledByTimeout, bySignal, true},
 		{"timeout, 502, by itself", badGateway, nil, microvm.KilledByTimeout, byItself, false},
 		{"no kill, by signal", nil, nil, 0, bySignal, false},

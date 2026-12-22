@@ -145,7 +145,7 @@ func TimeoutFits(timeout time.Duration) bool {
 // end is then a [KilledError], or an [UnkilledError] when the CLI did not
 // see it end. A command that exited by itself keeps its own [Result] when each
 // signal was answered with an error or the connection broke before the answer;
-// one that ended by a signal, only when the answer to SIGTERM was a 404.
+// one that ended by a signal, only when SIGTERM found no process.
 //
 // A reader that does not keep up sets the pace of the command's output, but
 // holds off neither the end of opts.Timeout, a cancel nor the lifetime
@@ -206,8 +206,8 @@ type item struct {
 }
 
 // kill is the CLI ending the command. accepted reports whether the agent
-// took a signal, or did not answer it in time; missed that the answer to SIGTERM
-// was a 404: there was no process to signal; err is the last signal's error.
+// took a signal, or did not answer it in time; missed that SIGTERM was
+// forwarded and found no process; err is the last signal's error.
 type kill struct {
 	reason   KillReason
 	accepted bool
@@ -501,9 +501,9 @@ func (r *run) end(reason KillReason) error {
 	r.grace = r.c.clock().NewTimer(KillGrace)
 	r.signal(process.Signal_SIGNAL_SIGTERM, KillGrace)
 	// Only SIGTERM: a 404 to SIGKILL is normal when SIGTERM ended the command
-	// and its answer was lost.
+	// and its answer was lost. Not the gateway's own 404: it forwarded nothing.
 	var apiErr *emma.APIError
-	r.kill.missed = errors.As(r.kill.err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
+	r.kill.missed = errors.As(r.kill.err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && !refused(apiErr)
 	return nil
 }
 

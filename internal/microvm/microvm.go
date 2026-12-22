@@ -144,9 +144,9 @@ func failure(ctx context.Context, err error, started bool) error {
 	return &StreamError{Err: err}
 }
 
-// refused reports whether e shows that the gateway did not forward the start.
+// refused reports whether e shows that the gateway did not forward the call.
 // A 401 or 403 is always the gateway's own. The other statuses may also come from
-// behind the gateway, after it forwarded the start, so they count only with what
+// behind the gateway, after it forwarded the call, so they count only with what
 // the gateway's own refusals carry: a reason, or a 404 that names what is gone.
 func refused(e *emma.APIError) bool {
 	switch e.StatusCode {
