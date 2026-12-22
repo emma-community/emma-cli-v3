@@ -709,29 +709,42 @@ func TestExec_SignalAfterNaturalEnd(t *testing.T) {
 
 // A command that ended by a signal while the CLI was ending it was killed by
 // the CLI, also when the CLI got no confirmation of its signal. One that exited
-// by itself then keeps its own result, and so does one the CLI never signalled.
+// by itself then keeps its own result, and so does one the CLI never signalled
+// or whose SIGTERM found no process.
 func TestExec_EndAfterAnUnconfirmedSignal(t *testing.T) {
 	bySignal, byItself := end(-1, false, "signal: terminated"), end(0, true, "exit status 0")
-	badGateway := testutil.ProxyFailure(http.StatusBadGateway)
+	badGateway, noProcess := testutil.ProxyFailure(http.StatusBadGateway), testutil.ForwardedRefusal(http.StatusNotFound)
 	for _, tc := range []struct {
 		name   string
 		answer http.HandlerFunc // to SIGTERM
+		kill   http.HandlerFunc // to SIGKILL, when the end comes only after it
 		reason microvm.KillReason
 		end    *process.ProcessEvent
 		killed bool
 	}{
-		{"timeout, 502, by signal", badGateway, microvm.KilledByTimeout, bySignal, true},
-		{"cancel, 502, by signal", badGateway, microvm.KilledByCancel, bySignal, true},
-		{"timeout, connection cut, by signal", testutil.CutConnection, microvm.KilledByTimeout, bySignal, true},
-		{"cancel, connection cut, by signal", testutil.CutConnection, microvm.KilledByCancel, bySignal, true},
-		{"timeout, 422, by signal", testutil.PausedOrTimeUp, microvm.KilledByTimeout, bySignal, true},
-		{"timeout, 502, by itself", badGateway, microvm.KilledByTimeout, byItself, false},
-		{"no kill, by signal", nil, 0, bySignal, false},
+		{"timeout, 502, by signal", badGateway, nil, microvm.KilledByTimeout, bySignal, true},
+		{"cancel, 502, by signal", badGateway, nil, microvm.KilledByCancel, bySignal, true},
+		{"timeout, connection cut, by signal", testutil.CutConnection, nil, microvm.KilledByTimeout, bySignal, true},
+		{"cancel, connection cut, by signal", testutil.CutConnection, nil, microvm.KilledByCancel, bySignal, true},
+		{"timeout, 422, by signal", testutil.PausedOrTimeUp, nil, microvm.KilledByTimeout, bySignal, true},
+		{"404 to SIGTERM, by signal", noProcess, nil, microvm.KilledByTimeout, bySignal, false},
+		{"502 to SIGTERM, 404 to SIGKILL, by signal", badGateway, noProcess, microvm.KilledByTimeout, bySignal, true},
+		{"timeout, 502, by itself", badGateway, nil, microvm.KilledByTimeout, byItself, false},
+		{"no kill, by signal", nil, nil, 0, bySignal, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newExecHarness(t)
 			h.hold()
 			h.rt.FailSignals(tc.answer)
+			if tc.kill != nil {
+				h.rt.FailSignals(func(w http.ResponseWriter, r *http.Request) {
+					if len(h.rt.Signals()) == 1 {
+						tc.answer(w, r)
+					} else {
+						tc.kill(w, r)
+					}
+				})
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			r := h.start(ctx, microvm.ExecOptions{Lease: lease, Timeout: time.Second})
@@ -746,6 +759,11 @@ func TestExec_EndAfterAnUnconfirmedSignal(t *testing.T) {
 				signals = 0
 			}
 			eventually(t, func() bool { return len(h.rt.Signals()) == signals }, "SIGTERM")
+			if tc.kill != nil {
+				h.fc.AwaitTimer(t, microvm.KillGrace)
+				h.fc.Advance(microvm.KillGrace)
+				eventually(t, func() bool { return len(h.rt.Signals()) == 2 }, "SIGKILL")
+			}
 			h.rt.Push(tc.end)
 			res, err := r.wait(t, h)
 			var killed *microvm.KilledError

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"sync"
 	"syscall"
@@ -49,8 +50,8 @@ const (
 )
 
 // KilledError is a command that ended after the CLI signalled it: by a signal,
-// or in any way once the agent took the CLI's signal or did not answer it in
-// time. Result is how it ended.
+// unless SIGTERM found no process, or in any way once the agent took the CLI's
+// signal or did not answer it in time. Result is how it ended.
 type KilledError struct {
 	Reason KillReason
 	Result *Result
@@ -143,7 +144,8 @@ func TimeoutFits(timeout time.Duration) bool {
 // opts.Timeout ends the command: SIGTERM, then SIGKILL after [KillGrace]; its
 // end is then a [KilledError], or an [UnkilledError] when the CLI did not
 // see it end. A command that exited by itself keeps its own [Result] when each
-// signal was answered with an error or the connection broke before the answer.
+// signal was answered with an error or the connection broke before the answer;
+// one that ended by a signal, only when the answer to SIGTERM was a 404.
 //
 // A reader that does not keep up sets the pace of the command's output, but
 // holds off neither the end of opts.Timeout, a cancel nor the lifetime
@@ -204,10 +206,12 @@ type item struct {
 }
 
 // kill is the CLI ending the command. accepted reports whether the agent
-// took a signal, or did not answer it in time; err is the last signal's error.
+// took a signal, or did not answer it in time; missed that the answer to SIGTERM
+// was a 404: there was no process to signal; err is the last signal's error.
 type kill struct {
 	reason   KillReason
 	accepted bool
+	missed   bool
 	err      error
 }
 
@@ -375,9 +379,9 @@ func (r *run) take(ctx context.Context, it item) (res *Result, done bool, err er
 	if end := it.ev.GetEnd(); end != nil {
 		res := &Result{ExitCode: int(end.GetExitCode()), Exited: end.GetExited(), Status: end.GetStatus(), Error: end.GetError()}
 		// An end by a signal is the kill's even when no signal was confirmed: the
-		// answer may have been lost. A command that exited by itself then keeps
-		// its own result.
-		if r.kill != nil && (r.kill.accepted || !res.Exited) {
+		// answer may have been lost. A command that exited by itself, or was gone
+		// before SIGTERM, then keeps its own result.
+		if r.kill != nil && (r.kill.accepted || !res.Exited && !r.kill.missed) {
 			return nil, true, &KilledError{Reason: r.kill.reason, Result: res}
 		}
 		return res, true, nil
@@ -496,6 +500,10 @@ func (r *run) end(reason KillReason) error {
 	}
 	r.grace = r.c.clock().NewTimer(KillGrace)
 	r.signal(process.Signal_SIGNAL_SIGTERM, KillGrace)
+	// Only SIGTERM: a 404 to SIGKILL is normal when SIGTERM ended the command
+	// and its answer was lost.
+	var apiErr *emma.APIError
+	r.kill.missed = errors.As(r.kill.err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
 	return nil
 }
 

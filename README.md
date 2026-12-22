@@ -317,8 +317,9 @@ SIGTERM to the CLI terminates the command the same way: exit 130 or 143
 command is being terminated ends the CLI at once: no document, no
 `details.killed`, and the command may still be running. A command that catches
 SIGTERM and exits by itself keeps its own exit code when the signal was answered
-with an error or the connection broke before the answer. Only the command is
-signalled: child processes it started may still run. The exit is 5, and the
+with an error or the connection broke before the answer. A command that had
+already ended when SIGTERM was sent (the signal finds no process) keeps its own
+result. Only the command is signalled: child processes it started may still run. The exit is 5, and the
 command may still be running, when the CLI does not see it end: the platform
 refuses the signal (the microVM has reached its maximum run time or is being
 changed), is too slow to deliver it (about 2 s), or the command does not end
