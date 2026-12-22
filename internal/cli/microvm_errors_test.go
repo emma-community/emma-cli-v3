@@ -3,8 +3,11 @@ package cli
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +45,12 @@ func (want report) check(t *testing.T, r result) {
 			t.Errorf("message %q lacks %q", msg, w)
 		}
 	}
+	// A hint comes only where it is wanted.
+	for _, hint := range []string{hintKilled, hintNotPoweredOn, hintOperate} {
+		if strings.Contains(msg, hint) && !slices.Contains(want.want, hint) {
+			t.Errorf("message %q has the hint %q", msg, hint)
+		}
+	}
 	if want.code == exitcode.CodeOutcomeUnknown && strings.Contains(msg, "is safe") {
 		t.Errorf("message %q calls a retry safe", msg)
 	}
@@ -62,8 +71,13 @@ func answers(t *testing.T, h http.HandlerFunc, admission, start report) {
 		cli, gw, rt := microVMHarness(t)
 		rt.OnStart(h)
 		start.check(t, cli.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make"))
-		if n := len(gw.Requests("POST", testutil.MicroVMStart)); n != 1 && start.status != http.StatusUnauthorized {
-			t.Errorf("%d starts: want one", n)
+		// The CLI sends one start; the SDK sends it once more after a 401.
+		want := 1
+		if start.status == http.StatusUnauthorized {
+			want = 2
+		}
+		if n := len(gw.Requests("POST", testutil.MicroVMStart)); n != want || len(rt.Starts()) != 0 {
+			t.Errorf("%d starts: want %d; the agent got %v", n, want, rt.Starts())
 		}
 	})
 }
@@ -132,6 +146,60 @@ func TestMicroVMExec_NoUsableAnswer(t *testing.T) {
 		report{exitcode.Unknown, exitcode.CodeNoUsableAnswer, 0, []string{"retrying is safe"}}.
 			check(t, h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make"))
 	})
+}
+
+// routeFunc is a transport in front of the runtime's, to fail chosen calls.
+type routeFunc func(*http.Request) (*http.Response, error)
+
+func (f routeFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// An admission that could not be sent, or got no token, starts nothing.
+func TestMicroVMExec_AdmissionNotSent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// sending, when set, is how sending the admission fails.
+		sending error
+		// token, when set, is the token endpoint's answer after the
+		// admission's 401 made the SDK ask for a new token.
+		token http.HandlerFunc
+		want  report
+	}{
+		{"deadline expired", context.DeadlineExceeded, nil,
+			report{exitcode.Unknown, exitcode.CodeNoUsableAnswer, 0, []string{"context deadline exceeded"}}},
+		{"cannot connect", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("no route to host")}, nil,
+			report{exitcode.Unknown, exitcode.CodeNoUsableAnswer, 0, []string{"no route to host"}}},
+		{"token refused", nil, testutil.Reply(http.StatusUnauthorized, `{"code":"UNAUTHORIZED","message":"app disabled"}`),
+			report{exitcode.Auth, "UNAUTHORIZED", http.StatusUnauthorized, []string{"app disabled"}}},
+		{"token endpoint down", nil, testutil.Reply(http.StatusServiceUnavailable, `{"code":"SERVICE_UNAVAILABLE","message":"no tokens"}`),
+			report{exitcode.Unknown, "SERVICE_UNAVAILABLE", http.StatusServiceUnavailable, []string{"no tokens"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, gw, rt := microVMHarness(t)
+			rt.OnAdmission(testutil.Reply(http.StatusUnauthorized, `{"code":"UNAUTHORIZED","message":"expired"}`))
+			next := h.http.Transport
+			h.http = &http.Client{Transport: routeFunc(func(r *http.Request) (*http.Response, error) {
+				switch {
+				case tc.sending != nil && strings.HasSuffix(r.URL.Path, "/microvm/refreshes"):
+					if _, ok := r.Context().Deadline(); !ok {
+						t.Error("the admission has no deadline")
+					}
+					return nil, tc.sending
+				case tc.token != nil && strings.HasSuffix(r.URL.Path, "/v1/issue-token") && len(rt.Admissions()) > 0:
+					w := httptest.NewRecorder()
+					tc.token(w, r)
+					resp := w.Result()
+					resp.Request = r
+					return resp, nil
+				}
+				return next.RoundTrip(r)
+			})}
+			r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make")
+			if n := len(gw.Requests("POST", testutil.MicroVMStart)); n != 0 {
+				t.Errorf("%d starts after a failed admission", n)
+			}
+			tc.want.check(t, r)
+		})
+	}
 }
 
 // A redirect is an answer like any other: the token never follows it.
@@ -270,6 +338,14 @@ func TestStreamingHTTP(t *testing.T) {
 	}
 	if hc.Timeout != 0 || hc.Transport != sdk.Transport || hc.CheckRedirect == nil || sdk.Timeout != before {
 		t.Errorf("copy %+v of %+v", hc, sdk)
+	}
+	// The client the command really calls the microVM with.
+	mv, err := microVMClient(context.Background(), c, &emma.Instance{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mv.HTTP.Timeout != 0 {
+		t.Errorf("the microVM client gives up after %s", mv.HTTP.Timeout)
 	}
 }
 

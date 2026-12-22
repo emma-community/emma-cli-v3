@@ -49,16 +49,28 @@ func TestMicroVMExec_StreamsTheOutput(t *testing.T) {
 }
 
 func TestMicroVMExec_JSON(t *testing.T) {
-	h, _, rt := microVMHarness(t)
-	rt.Stream(testutil.Run([]byte("ok\n"), []byte("w"), 0), nil)
-	r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "echo", "ok")
-	if r.code != 0 || r.err != "" {
-		t.Fatalf("code %d: %s", r.code, r.err)
-	}
-	m := decode(t, r.out)
-	if m["instanceId"] != microVMInstance || m["sandboxId"] != testutil.MicroVMID || m["exitCode"] != float64(0) ||
-		m["stdout"] != "ok\n" || m["stderr"] != "w" {
-		t.Errorf("document %v", m)
+	for _, tc := range []struct {
+		name                   string
+		stdout, stderr         []byte
+		wantStdout, wantStderr string
+	}{
+		{"with output", []byte("ok\n"), []byte("w"), "ok\n", "w"},
+		{"without output", nil, nil, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, rt := microVMHarness(t)
+			rt.Stream(testutil.Run(tc.stdout, tc.stderr, 0), nil)
+			r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "echo", "ok")
+			if r.code != 0 || r.err != "" {
+				t.Fatalf("code %d: %s", r.code, r.err)
+			}
+			// A key that is left out is nil here, not "".
+			m := decode(t, r.out)
+			if m["instanceId"] != microVMInstance || m["sandboxId"] != testutil.MicroVMID || m["exitCode"] != float64(0) ||
+				m["stdout"] != tc.wantStdout || m["stderr"] != tc.wantStderr {
+				t.Errorf("document %v", m)
+			}
+		})
 	}
 }
 

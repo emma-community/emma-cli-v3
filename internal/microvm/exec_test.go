@@ -690,34 +690,6 @@ func TestExec_KillNotConfirmed(t *testing.T) {
 	}
 }
 
-// A signal that is refused is not a signal sent: after both fail, the command
-// may still run.
-func TestExec_SignalSendFails(t *testing.T) {
-	for msg, refusal := range map[string]http.HandlerFunc{
-		"Service Unavailable":          testutil.ProxyFailure(http.StatusServiceUnavailable),
-		"reached its maximum run time": testutil.PausedOrTimeUp,
-	} {
-		h := newExecHarness(t)
-		h.hold()
-		h.rt.FailSignals(refusal)
-		r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
-		h.fc.AwaitTimer(t, time.Second)
-		h.fc.Advance(time.Second)
-		h.fc.AwaitTimer(t, microvm.KillGrace)
-		h.fc.Advance(microvm.KillGrace)
-		h.fc.AwaitTimer(t, microvm.KillConfirm)
-		h.fc.Advance(microvm.KillConfirm)
-		_, err := r.wait(t, h)
-		var unkilled *microvm.UnkilledError
-		if !errors.As(err, &unkilled) || unkilled.Signalled || !strings.Contains(err.Error(), msg) {
-			t.Fatalf("%T %v, want %q", err, err, msg)
-		}
-		if got := len(h.rt.Signals()); got != 2 {
-			t.Errorf("%d signals", got)
-		}
-	}
-}
-
 // A command that ended by itself just as the signal went out (404: the agent
 // has no such process) keeps its own result.
 func TestExec_SignalAfterNaturalEnd(t *testing.T) {

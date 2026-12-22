@@ -1,6 +1,7 @@
 package microvm
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -9,6 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	emma "github.com/emma-community/emma-go-sdk-v3"
+	"github.com/emma-community/emma-go-sdk-v3/gen/broker"
 )
 
 // The lease is the instance's timeoutSeconds, 300 s by default and at most an
@@ -183,5 +187,102 @@ func TestLease_NotRunningInARow(t *testing.T) {
 			}
 		}
 		k.stop()
+	}
+}
+
+// login is the SDK's HTTP client, which gets a token and adds it to a request,
+// over rt.
+func login(t *testing.T, rt roundTrip) *http.Client {
+	t.Helper()
+	c, err := emma.New(context.Background(), emma.WithCredentials("id", "secret"), emma.WithBaseURL("https://gateway.example.com"), emma.WithHTTPClient(&http.Client{Transport: rt}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Gen().Broker().ClientInterface.(*broker.Client).Client.(*http.Client)
+}
+
+// Refreshes that fail are warned about, once per cause. Only those that say the
+// microVM is gone end the run, at the second in a row; any other never does,
+// not even once the lifetime is over.
+func TestLease_FailedRefreshes(t *testing.T) {
+	const token = `{"accessToken":"token","refreshToken":"refresh","expiresIn":300}`
+	for _, tc := range []struct {
+		name    string
+		token   int // the status of the token endpoint; 0 is no answer
+		refresh int
+		warning string
+		ends    bool
+	}{
+		{"400", 200, 400, "400", false},
+		{"401", 200, 401, "401", false},
+		{"403", 200, 403, "403", false},
+		{"404", 200, 404, "404", true},
+		{"409", 200, 409, "409", false},
+		{"no token: no answer", 0, 204, "connection refused", false},
+		{"no token: 401", 401, 204, "401", false},
+		// The SDK's error for it is the same as for a refresh: it counts as gone.
+		{"no token: 404", 404, 204, "404", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k, warns := keeper(nil)
+			k.c.HTTP = login(t, func(r *http.Request) (*http.Response, error) {
+				status, body := tc.refresh, ""
+				if strings.HasSuffix(r.URL.Path, "/issue-token") {
+					status, body = tc.token, token
+				}
+				if status == 0 {
+					return nil, errors.New("connection refused")
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			})
+			defer k.stop()
+			k.expires = k.sent // the lifetime is over
+			for n := 1; n <= 3; n++ {
+				k.refresh()
+				err := k.answered(<-k.results)
+				stop(k.tick)
+				if ends := tc.ends && n >= refusalLimit; ends != (err != nil) {
+					t.Fatalf("refresh %d: %v, want an end %v", n, err, ends)
+				}
+				if len(*warns) != 1 || !strings.Contains((*warns)[0], tc.warning) {
+					t.Fatalf("refresh %d: warnings %q, want one with %q", n, *warns, tc.warning)
+				}
+			}
+		})
+	}
+}
+
+// nowClock is the wall clock but for its time, which a test sets.
+type nowClock struct {
+	realClock
+	now time.Time
+}
+
+func (c *nowClock) Now() time.Time { return c.now }
+
+// A granted refresh starts the count of refusals again: one refusal from before
+// it and one after its lifetime is over are not two in a row.
+func TestLease_AGrantResetsTheRefusals(t *testing.T) {
+	const notRunnable = `{"code":"UNPROCESSABLE_CONTENT","message":"Action rejected: the microVM is paused or has reached its maximum run time","details":{"reason":"ERR_TARGET_NOT_RUNNABLE"}}`
+	answers := []int{http.StatusUnprocessableEntity, http.StatusNoContent, http.StatusUnprocessableEntity}
+	k, _ := keeper(func(r *http.Request) (*http.Response, error) {
+		status := answers[0]
+		answers = answers[1:]
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(notRunnable)), Request: r}, nil
+	})
+	defer k.stop()
+	clock := &nowClock{now: k.sent}
+	k.c.Clock = clock
+	for _, wait := range []time.Duration{k.cadence, k.retry, k.lease + time.Second} {
+		clock.now = clock.now.Add(wait)
+		k.refresh()
+		err := k.answered(<-k.results)
+		stop(k.tick)
+		if err != nil || k.notRunning() {
+			t.Fatalf("%s after the refresh before: %v, not running %v", wait, err, k.notRunning())
+		}
+	}
+	if k.refusals != 1 || clock.now.Before(k.expires) {
+		t.Errorf("%d refusals, lifetime until %s at %s; want 1, after the lifetime", k.refusals, k.expires, clock.now)
 	}
 }
