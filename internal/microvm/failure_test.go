@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+	emma "github.com/emma-community/emma-go-sdk-v3"
 )
 
 // failure decides, for every failure of the start or the stream, between
@@ -66,6 +67,25 @@ func TestFailure(t *testing.T) {
 			if tc.want != refused || !errors.Is(got, tc.err) {
 				t.Errorf("%s: raw error %v", tc.name, got)
 			}
+		}
+	}
+}
+
+// An answer that refuses the start is the error itself; any other answer, and
+// any after an event, leaves the outcome unknown.
+func TestFailure_Answers(t *testing.T) {
+	for status, refusal := range map[int]bool{
+		307: false, 400: true, 401: true, 403: true, 404: true, 408: false, 409: true, 422: true, 425: false, 429: false,
+		500: false, 501: false, 502: false, 503: false, 504: false,
+	} {
+		answer := &emma.APIError{StatusCode: status}
+		err := connect.NewError(connect.CodeUnknown, answer)
+		if got := failure(context.Background(), err, false); refusal != (got == error(answer)) || //nolint:errorlint // the bare answer, not a wrapped one
+			refusal == errors.As(got, new(*StreamError)) || !errors.Is(got, answer) {
+			t.Errorf("%d: %T %v", status, got, got)
+		}
+		if got := failure(context.Background(), err, true); !errors.As(got, new(*StreamError)) || !errors.Is(got, answer) {
+			t.Errorf("%d after an event: %T %v", status, got, got)
 		}
 	}
 }

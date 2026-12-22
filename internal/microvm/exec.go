@@ -7,13 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"strconv"
 	"sync"
 	"syscall"
 	"time"
 
 	"connectrpc.com/connect"
+
+	emma "github.com/emma-community/emma-go-sdk-v3"
 
 	"github.com/emma-community/emma-cli-v3/internal/microvm/envd/process"
 	"github.com/emma-community/emma-cli-v3/internal/microvm/envd/process/processconnect"
@@ -28,9 +29,8 @@ var (
 
 // ExecOptions are the options of [Client.Exec].
 type ExecOptions struct {
-	// Lease is the microVM's lifetime that the CLI keeps extending while the
-	// command runs; 0 is the runtime's default, 300 s. The lifetime the
-	// connect that returned the microVM gave wins over it.
+	// Lease is the lifetime that each extension gives the microVM, its
+	// timeoutSeconds; 0 is the runtime's default, 300 s.
 	Lease time.Duration
 	// Timeout, when positive, ends the command after it: SIGTERM, then
 	// SIGKILL. 0 lets it run as long as it does.
@@ -61,7 +61,8 @@ func (e *KilledError) Error() string {
 }
 
 // UnkilledError is a command the CLI meant to end whose end it did not see:
-// it may still be running. Signalled reports whether the agent took a signal.
+// it may still be running. Signalled reports whether the agent took a signal,
+// or may have: one with no answer in time may still have reached it.
 type UnkilledError struct {
 	Reason    KillReason
 	Signalled bool
@@ -127,9 +128,14 @@ func TimeoutFits(timeout time.Duration) bool {
 	return startDeadline(timeout).Milliseconds() <= MaxConnectTimeoutMS
 }
 
-// Exec runs cmd with args in sb, writing its stdout and stderr to the
-// writers as it runs. Stdin is closed. The command runs as it is, without a
-// shell: pass "sh", "-c", "…" for one.
+// Exec runs cmd with args in the microVM, writing its stdout and stderr to
+// the writers as it runs. Stdin is closed. The command runs as it is, without
+// a shell: pass "sh", "-c", "…" for one.
+//
+// Exec first extends the microVM's lifetime: when that is refused, or ctx is
+// cancelled before it is granted, nothing is started and the error is the
+// plain cause. opts.Timeout counts from there. The start is sent once and
+// never repeated.
 //
 // From the agent's first event on, the CLI extends the microVM's lifetime
 // every half lease (see [ExecOptions.Lease]). A cancel of ctx or the end of
@@ -145,22 +151,18 @@ func TimeoutFits(timeout time.Duration) bool {
 // or is still under way after a short wait, is warned about too. The
 // warnings go to [Client.Warn] from a goroutine of their own, which Exec
 // waits for only briefly: a stalled warning reader holds off nothing either.
-func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []string, stdout, stderr io.Writer, opts ExecOptions) (*Result, error) {
+func (c *Client) Exec(ctx context.Context, cmd string, args []string, stdout, stderr io.Writer, opts ExecOptions) (*Result, error) {
+	admitted := c.clock().Now()
+	if err := c.admit(ctx); err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
-		return nil, &StreamError{Err: err}
+		return nil, err
 	}
-	domain := c.Domain
-	if sb.Domain != nil && *sb.Domain != "" {
-		domain = *sb.Domain
-	}
-	base := fmt.Sprintf("https://%d-%s.%s", envdPort, sb.MicroVMID, domain)
 	warns := newWarner(c)
 	r := &run{
-		c: c, client: processconnect.NewProcessClient(c.http(), base), tag: newTag(), stdout: stdout, stderr: stderr, warns: warns,
-		lease: newLeaseKeeper(c, warns.warn, sb.MicroVMID, sb.leaseOr(opts.Lease), sb.connectedAt(c.clock())), items: make(chan item), written: make(chan error, 1), quit: make(chan struct{}),
-	}
-	if sb.EnvdAccessToken != nil {
-		r.token = *sb.EnvdAccessToken
+		c: c, client: processconnect.NewProcessClient(c, c.BaseURL), tag: newTag(), stdout: stdout, stderr: stderr, warns: warns,
+		lease: newLeaseKeeper(c, warns.warn, opts.Lease, admitted), items: make(chan item), written: make(chan error, 1), quit: make(chan struct{}),
 	}
 	noStdin := false
 	req := connect.NewRequest(&process.StartRequest{
@@ -168,7 +170,6 @@ func (c *Client) Exec(ctx context.Context, sb *MicroVM, cmd string, args []strin
 		Stdin:   &noStdin,
 		Tag:     &r.tag,
 	})
-	r.authorize(req.Header())
 	if opts.Timeout > 0 {
 		req.Header().Set("Connect-Timeout-Ms", strconv.FormatInt(startDeadline(opts.Timeout).Milliseconds(), 10))
 		r.deadline = c.clock().NewTimer(opts.Timeout)
@@ -201,7 +202,7 @@ type item struct {
 }
 
 // kill is the CLI ending the command. accepted reports whether the agent
-// took a signal; err is the last signal's error.
+// took a signal, or may have; err is the last signal's error.
 type kill struct {
 	reason   KillReason
 	accepted bool
@@ -214,7 +215,6 @@ type run struct {
 	c      *Client
 	client processconnect.ProcessClient
 	tag    string
-	token  string
 	stdout io.Writer
 	stderr io.Writer
 	warns  *warner
@@ -245,12 +245,6 @@ var errBehind = errors.New("the reader fell behind while the command was being t
 
 // errStalled is the last write still under way when the run is over.
 var errStalled = fmt.Errorf("the reader did not take the last output within %s", writeSettle)
-
-func (r *run) authorize(h http.Header) {
-	if r.token != "" {
-		h.Set("X-Access-Token", r.token)
-	}
-}
 
 // receive starts the command and forwards the agent's events, then the end
 // of the stream, until the run is closed. The start runs here too: it may
@@ -492,7 +486,7 @@ func (r *run) end(reason KillReason) error {
 	r.lease.pause()
 	stop(r.silence)
 	r.silence = nil
-	if r.lease.notRunningVM() {
+	if r.lease.notRunning() {
 		return &UnkilledError{Reason: reason, Err: fmt.Errorf("the runtime said the microVM is not running, it may be paused: %w", r.lease.failure)}
 	}
 	r.grace = r.c.clock().NewTimer(KillGrace)
@@ -502,7 +496,8 @@ func (r *run) end(reason KillReason) error {
 
 // signal sends sig to the command by its tag. The wait that follows it starts
 // before it is sent and bounds it, so an agent that does not answer does not
-// stretch the kill past --timeout + KillGrace + KillConfirm.
+// stretch the kill past --timeout + KillGrace + KillConfirm. A signal with no
+// answer in time counts as taken: the command may have got it.
 func (r *run) signal(sig process.Signal, within time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()
@@ -510,10 +505,9 @@ func (r *run) signal(sig process.Signal, within time.Duration) {
 		Process: &process.ProcessSelector{Selector: &process.ProcessSelector_Tag{Tag: r.tag}},
 		Signal:  sig,
 	})
-	r.authorize(req.Header())
 	_, err := r.client.SendSignal(ctx, req)
 	r.kill.err = err
-	if err == nil {
+	if err == nil || ctx.Err() != nil && !errors.As(err, new(*emma.APIError)) {
 		r.kill.accepted = true
 	}
 }

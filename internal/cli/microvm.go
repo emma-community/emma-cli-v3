@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -13,8 +14,8 @@ import (
 	"github.com/spf13/cobra"
 
 	emma "github.com/emma-community/emma-go-sdk-v3"
+	"github.com/emma-community/emma-go-sdk-v3/gen/broker"
 
-	"github.com/emma-community/emma-cli-v3/internal/config"
 	"github.com/emma-community/emma-cli-v3/internal/exitcode"
 	"github.com/emma-community/emma-cli-v3/internal/microvm"
 	"github.com/emma-community/emma-cli-v3/internal/output"
@@ -34,10 +35,7 @@ it is deleted with emma instance delete. These commands work inside one.
 
   emma microvm exec ID -- CMD [ARGS...]   run a command and print its output
 
-They need the microVM runtime's domain and your company's microVM API key:
-emma config set microvm-domain DOMAIN and, with the key on stdin,
-emma config set microvm-api-key -; or EMMA_MICROVM_DOMAIN and
-EMMA_MICROVM_API_KEY.`,
+They use the normal login (emma auth login) and need OPERATE on the project.`,
 	}
 	cmd.AddCommand(a.microVMExecCmd())
 	return cmd
@@ -49,9 +47,9 @@ func (a *App) microVMExecCmd() *cobra.Command {
 		Use:   "exec ID -- CMD [ARGS...]",
 		Short: "Run a command in a microVM",
 		Long: `Run a command in the microVM of product instance ID and print its stdout and
-stderr as it runs. A paused microVM is resumed first. The command runs as
-given, without a shell: use -- sh -c '…' for pipes and variables. Stdin is
-not passed.
+stderr as it runs. The microVM must be running: a paused one is refused, not
+resumed (emma instance resume ID --wait). The command runs as given, without
+a shell: use -- sh -c '…' for pipes and variables. Stdin is not passed.
 
 The exit code is 0 when the command exited 0, 7 (COMMAND_FAILED,
 details.exitCode) when it exited non-zero or by a signal. -o json prints
@@ -66,11 +64,12 @@ the command after D (SIGTERM, then SIGKILL 5 s later): exit 4 (TIMEOUT,
 details.killed). The timeout plus the kill's reserve (the 5 s kill grace,
 the 2 s confirm and the 3 s start slack: 10 s) must fit the agent's
 ten-digit deadline (9999999999 ms), or the command exits 1 before
-connecting. Ctrl-C or SIGTERM terminates it the same way: exit 130 or
+anything is sent. Ctrl-C or SIGTERM terminates it the same way: exit 130 or
 143 (INTERRUPTED, details.killed); a second one ends the CLI at once, with no
 document, and the command may still run. Child processes of the command may
-still run. When the command's end is not seen after SIGKILL, the exit is 5:
-it may still be running. An output write that fails makes the CLI terminate
+still run. When the CLI does not see the command end (the platform refused
+the signal or was too slow to deliver it, or the command outlived SIGKILL),
+the exit is 5: it may still be running. An output write that fails makes the CLI terminate
 the command the same way: exit 5, the command may still be running or may
 have ended; one that fails while the command is already being terminated
 keeps that exit and warns that the output is cut short. A write that fails
@@ -78,7 +77,10 @@ on the final -o json or -o yaml document keeps a confirmed exit (4, 130, 143,
 7) and adds the write error to the message; a command that succeeded exits 1
 with the write error. A closed pipe
 (| head) ends the CLI by SIGPIPE: no signal is sent, the command runs on.
-Needs READ on the instance and the microVM settings (emma microvm --help).`,
+
+The platform cuts the connection of a command after 1 hour, whatever
+--timeout says: exit 5, the command may still be running.
+Needs OPERATE on the project.`,
 		Example: `  emma microvm exec 5b9c… -- echo ok
   emma microvm exec 5b9c… -o json -- sh -c 'uname -a; ls /'`,
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -103,9 +105,6 @@ Needs READ on the instance and the microVM settings (emma microvm --help).`,
 			if err != nil {
 				return err
 			}
-			if err := checkMicroVMSettings(s); err != nil {
-				return err
-			}
 			c, err := a.newClient(cmd.Context(), s)
 			if err != nil {
 				return err
@@ -118,24 +117,40 @@ Needs READ on the instance and the microVM settings (emma microvm --help).`,
 			if err != nil {
 				return err
 			}
-			return a.exec(cmd.Context(), s, in, microVMID, args[1], args[2:], timeout)
+			return a.exec(cmd.Context(), c, in, microVMID, args[1], args[2:], timeout)
 		},
 	}
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "end the command after this long (SIGTERM, then SIGKILL 5 s later); 0 never")
 	return cmd
 }
 
-func checkMicroVMSettings(s config.Settings) error {
-	switch {
-	case s.MicroVMDomain == "":
-		return exitcode.Usagef("no microVM domain: run `emma config set microvm-domain DOMAIN` or set %s", config.EnvMicroVMDomain)
-	case !microvm.ValidDomain(s.MicroVMDomain):
-		return exitcode.Usagef("microVM domain %q: want a bare domain such as microvm.example.com", s.MicroVMDomain)
-	case s.MicroVMAPIKey == "":
-		return &exitcode.AuthError{Err: fmt.Errorf(
-			"no microVM API key: run `emma config set microvm-api-key -` or set %s", config.EnvMicroVMAPIKey)}
+// microVMClient reaches the microVM of in through the customer gateway, with
+// the login and the scope of c.
+func microVMClient(ctx context.Context, c *emma.Client, in *emma.Instance) (*microvm.Client, error) {
+	scope, err := c.Scope(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	hc, err := streamingHTTP(c.Gen().Broker().ClientInterface)
+	if err != nil {
+		return nil, err
+	}
+	return &microvm.Client{HTTP: hc, BaseURL: fmt.Sprintf("%s/v2/companies/%s/project-groups/%s/projects/%s/product-instances/%s/microvm",
+		c.BaseURL(), scope.CompanyID, scope.ProjectGroupID, scope.ProjectID, in.ProductInstanceId)}, nil
+}
+
+// streamingHTTP is the SDK's HTTP client, which adds the login's token to a
+// request, without its overall timeout: that would cut a long command. The
+// SDK offers the client only through its generated clients.
+func streamingHTTP(ci broker.ClientInterface) (*http.Client, error) {
+	if bc, ok := ci.(*broker.Client); ok {
+		if hc, ok := bc.Client.(*http.Client); ok {
+			streaming := *hc
+			streaming.Timeout = 0
+			return &streaming, nil
+		}
+	}
+	return nil, fmt.Errorf("the emma SDK does not give its HTTP client (%T)", ci)
 }
 
 func microVMIDOf(in *emma.Instance) (string, error) {
@@ -192,32 +207,30 @@ type execResult struct {
 // document keeps. A table or name run streams to the terminal and has no cap.
 const execOutputCap = 16 << 20
 
-func (a *App) exec(ctx context.Context, s config.Settings, in *emma.Instance, microVMID, cmd string, args []string, timeout time.Duration) error {
+func (a *App) exec(ctx context.Context, c *emma.Client, in *emma.Instance, microVMID, cmd string, args []string, timeout time.Duration) error {
+	runtime, err := microVMClient(ctx, c, in)
+	if err != nil {
+		return err
+	}
 	// A person reads the output as it comes; a document needs all of it, and
 	// the warnings go into it: stderr holds one document under -o json.
 	stream := a.format == output.Table || a.format == output.Name
 	// The warnings come from a goroutine of the run's own, beside the writes
 	// of the command's output.
 	warnings := &warningLog{}
-	warn := warnings.add
+	runtime.Clock, runtime.Warn = a.timers, warnings.add
 	errOut := a.errStream()
 	if stream {
-		// The connect's warning too: a stderr that stopped reading holds off
-		// neither --timeout nor the exit code.
-		warn = func(msg string) { errOut.writeDiagnostic([]byte("Warning: " + msg + "\n")) }
-	}
-	sc := &microvm.Client{Domain: s.MicroVMDomain, APIKey: s.MicroVMAPIKey, HTTP: a.HTTPClient, Clock: a.timers, Warn: warn}
-	lease := leaseOf(in)
-	sb, err := sc.Connect(ctx, microVMID, lease)
-	if err != nil {
-		return microVMError(ctx, err)
+		// A stderr that stopped reading holds off neither --timeout nor the
+		// exit code.
+		runtime.Warn = func(msg string) { errOut.writeDiagnostic([]byte("Warning: " + msg + "\n")) }
 	}
 	stdout, stderr := newCappedBuffer(execOutputCap), newCappedBuffer(execOutputCap)
 	outW, errW := io.Writer(stdout), io.Writer(stderr)
 	if stream {
 		outW, errW = a.IO.Out, errOut
 	}
-	res, err := sc.Exec(ctx, sb, cmd, args, outW, errW, microvm.ExecOptions{Lease: lease, Timeout: timeout})
+	res, err := runtime.Exec(ctx, cmd, args, outW, errW, microvm.ExecOptions{Lease: leaseOf(in), Timeout: timeout})
 	var killed *microvm.KilledError
 	if errors.As(err, &killed) {
 		res = killed.Result

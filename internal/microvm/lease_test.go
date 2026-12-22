@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -51,8 +52,8 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 // gives.
 func keeper(rt roundTrip) (*leaseKeeper, *[]string) {
 	var warns []string
-	c := &Client{Domain: "microvm.example.com", HTTP: &http.Client{Transport: rt}, Warn: func(m string) { warns = append(warns, m) }}
-	return newLeaseKeeper(c, c.warn, "vm", time.Minute, time.Now()), &warns
+	c := &Client{BaseURL: "https://gateway.example.com/microvm", HTTP: &http.Client{Transport: rt}, Warn: func(m string) { warns = append(warns, m) }}
+	return newLeaseKeeper(c, c.warn, time.Minute, time.Now()), &warns
 }
 
 // A refresh with no answer within the retry interval is given up, warned
@@ -83,10 +84,10 @@ func TestLease_RefreshWithoutAnswer(t *testing.T) {
 }
 
 // A refresh whose answer is already there when its give-up fires keeps that
-// answer: a 409 is a paused microVM, not a refresh without an answer.
+// answer: a 404 is a microVM that is gone, not a refresh without an answer.
 func TestLease_AnswerBeforeTheGiveUpWins(t *testing.T) {
 	k, warns := keeper(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(`{"message":"paused"}`)), Request: r}, nil
+		return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(`{"message":"gone"}`)), Request: r}, nil
 	})
 	defer k.stop()
 	k.retry = 10 * time.Millisecond
@@ -99,10 +100,10 @@ func TestLease_AnswerBeforeTheGiveUpWins(t *testing.T) {
 	if err := k.answered(<-k.results); err != nil {
 		t.Fatal(err)
 	}
-	if !k.notRunningVM() || k.notRunning != 1 {
-		t.Errorf("failure %v, %d not running in a row, want the 409", k.failure, k.notRunning)
+	if k.gone != 1 {
+		t.Errorf("failure %v, %d times gone in a row, want the 404", k.failure, k.gone)
 	}
-	if len(*warns) != 1 || !strings.Contains((*warns)[0], "409") || strings.Contains((*warns)[0], "no answer") {
+	if len(*warns) != 1 || !strings.Contains((*warns)[0], "404") || strings.Contains((*warns)[0], "no answer") {
 		t.Errorf("warnings %q", *warns)
 	}
 }
@@ -121,24 +122,59 @@ func TestLease_RefreshNetworkFailure(t *testing.T) {
 	}
 }
 
-// Only refreshes in a row that say the microVM is not running end the wait:
-// another answer in between starts the count again.
+// Two refreshes in a row that say the microVM is gone end the wait; those that
+// say it is not runnable only once its lifetime is over, as the command may run
+// on until then. Any other answer in between starts the count again.
 func TestLease_NotRunningInARow(t *testing.T) {
-	answers := []int{http.StatusConflict, http.StatusInternalServerError, http.StatusConflict, http.StatusNoContent, http.StatusNotFound, http.StatusConflict}
-	i := 0
-	k, _ := keeper(func(*http.Request) (*http.Response, error) {
-		code := answers[i]
-		i++
-		return &http.Response{StatusCode: code, Body: http.NoBody}, nil
-	})
-	defer k.stop()
-	for n := range answers {
-		k.refresh()
-		err := k.answered(<-k.results)
-		var se *StreamError
-		if last := n == len(answers)-1; last != (err != nil) || last && (!errors.As(err, &se) || !strings.Contains(se.Lease.Error(), "409")) {
-			t.Fatalf("answer %d (%d): %v", n, answers[n], err)
+	type answer struct {
+		status int
+		body   string
+	}
+	// Error bodies as the API answers them.
+	gone := answer{http.StatusNotFound, `{"code":"NOT_FOUND","message":"microVM sandbox not found"}`}
+	notRunnable := answer{http.StatusUnprocessableEntity,
+		`{"code":"UNPROCESSABLE_CONTENT","message":"Action rejected: the microVM is paused or has reached its maximum run time","details":{"reason":"ERR_TARGET_NOT_RUNNABLE"}}`}
+	noSandbox := answer{http.StatusUnprocessableEntity,
+		`{"code":"UNPROCESSABLE_CONTENT","message":"Action rejected: the microVM has no sandbox yet","details":{"reason":"ERR_DEPENDENCY_MISSING"}}`}
+	conflict := answer{http.StatusConflict, `{"code":"CONFLICT","message":"busy","details":{"reason":"ERR_TARGET_BUSY"}}`}
+	failed, granted := answer{status: http.StatusInternalServerError}, answer{status: http.StatusNoContent}
+	for _, tc := range []struct {
+		name    string
+		expired bool
+		answers []answer
+		ends    bool // at the last answer
+	}{
+		{"gone twice", false, []answer{gone, gone}, true},
+		{"gone, a failure between", false, []answer{gone, failed, gone}, false},
+		{"gone, a grant between", false, []answer{gone, granted, gone}, false},
+		{"not runnable while the lifetime lasts", false, []answer{notRunnable, notRunnable, notRunnable}, false},
+		{"not runnable, then gone, while it lasts", false, []answer{notRunnable, gone}, false},
+		{"not runnable twice, lifetime over", true, []answer{notRunnable, notRunnable}, true},
+		{"not runnable, then gone, lifetime over", true, []answer{notRunnable, gone}, true},
+		{"not runnable, a failure between, lifetime over", true, []answer{notRunnable, failed, notRunnable}, false},
+		{"not runnable, a grant between, lifetime over", true, []answer{notRunnable, granted, notRunnable, notRunnable}, false},
+		{"another reason, lifetime over", true, []answer{noSandbox, noSandbox}, false},
+		{"a conflict, lifetime over", true, []answer{conflict, conflict}, false},
+	} {
+		i := 0
+		k, _ := keeper(func(r *http.Request) (*http.Response, error) {
+			a := tc.answers[i]
+			i++
+			return &http.Response{StatusCode: a.status, Body: io.NopCloser(strings.NewReader(a.body)), Request: r}, nil
+		})
+		if tc.expired {
+			k.expires = k.sent
 		}
-		stop(k.tick)
+		for n, a := range tc.answers {
+			k.refresh()
+			err := k.answered(<-k.results)
+			stop(k.tick)
+			var se *StreamError
+			if want := tc.ends && n == len(tc.answers)-1; want != (err != nil) || want != k.notRunning() ||
+				want && (!errors.As(err, &se) || !strings.Contains(se.Lease.Error(), strconv.Itoa(a.status))) {
+				t.Errorf("%s: answer %d (%d): %v, not running %v", tc.name, n, a.status, err, k.notRunning())
+			}
+		}
+		k.stop()
 	}
 }

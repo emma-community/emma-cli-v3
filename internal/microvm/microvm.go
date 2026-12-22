@@ -1,45 +1,36 @@
 // Package microvm runs commands in a microVM: a microVM that a microVM order
-// created. It talks to two endpoints of the microVM runtime:
+// created. It talks to the emma API only, with the login's token, under
+// …/product-instances/{id}/microvm:
 //
-//   - the API, https://api.{domain}: POST /v2/sandboxes/{id}/connect with the
-//     company's microVM API key (X-API-Key) resumes a paused microVM and
-//     returns its access token. The key can connect, but the runtime refuses
-//     it to create or delete a microVM: that is done by order only.
-//   - the agent in the microVM, https://49983-{id}.{domain}: the Process
-//     service of envd (connect protocol, envd/process), with the access token
-//     (X-Access-Token), starts the command and streams its output.
+//   - POST refreshes keeps the microVM running for its lease. The first one
+//     admits the command: nothing is started when it is refused.
+//   - process.Process, the Process service of envd in the microVM (connect
+//     protocol, envd/process), starts the command, streams its output and
+//     signals it.
 package microvm
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
 	"connectrpc.com/connect"
 
+	emma "github.com/emma-community/emma-go-sdk-v3"
+
 	"github.com/emma-community/emma-cli-v3/internal/microvm/envd/process"
 )
 
-// envdPort is the port of the agent in every microVM; the runtime's proxy
-// routes https://{port}-{microVM id}.{domain} to it.
-const envdPort = 49983
-
-// Client calls the microVM runtime of one domain with one API key.
+// Client runs commands in one microVM.
 type Client struct {
-	// Domain is the runtime's base domain, e.g. microvm.example.com.
-	Domain string
-	// APIKey is the company's microVM API key; it is never printed.
-	APIKey string
-	// HTTP sends the requests; nil is a client with the SDK's connect and
-	// header timeouts. Redirects are never followed.
+	// BaseURL is the URL of the microVM's calls,
+	// …/product-instances/{id}/microvm.
+	BaseURL string
+	// HTTP sends the requests with the login's token. It must have no overall
+	// timeout, which would cut a running command's stream.
 	HTTP *http.Client
 	// Clock makes the timers of a running command; nil is the wall clock.
 	Clock Clock
@@ -48,55 +39,6 @@ type Client struct {
 	// its own, which Exec waits for only briefly: a Warn that blocks may get
 	// the last warnings after Exec returned, or never.
 	Warn func(msg string)
-}
-
-// MicroVM is what a connect returns.
-type MicroVM struct {
-	// runtime wire name: the e2b runtime still calls it sandboxID; the CLI calls it microVM.
-	MicroVMID       string  `json:"sandboxID"`
-	EnvdAccessToken *string `json:"envdAccessToken,omitempty"`
-	// Domain, when the runtime returns it, is where the microVM's traffic is
-	// served; it wins over the client's domain.
-	Domain *string `json:"domain,omitempty"`
-
-	// connected is when the connect that returned it was sent: the lease it
-	// asked for runs from then.
-	connected time.Time
-	// lease is the lifetime that connect gave it: the one asked for or, when
-	// the runtime refused that, the runtime's default.
-	lease time.Duration
-}
-
-// leaseOr is the lifetime the connect that returned m gave it; requested
-// for one that no connect of this client returned.
-func (m *MicroVM) leaseOr(requested time.Duration) time.Duration {
-	if m.lease == 0 {
-		return requested
-	}
-	return m.lease
-}
-
-// connectedAt is when the connect that returned m was sent; now for one that
-// no connect of this client returned.
-func (m *MicroVM) connectedAt(c Clock) time.Time {
-	if m.connected.IsZero() {
-		return c.Now()
-	}
-	return m.connected
-}
-
-// APIError is an answer of the runtime's API that is not a success.
-type APIError struct {
-	StatusCode int
-	Message    string
-}
-
-// Error returns the status and the runtime's message.
-func (e *APIError) Error() string {
-	if e.Message == "" {
-		return fmt.Sprintf("microVM API answered %d", e.StatusCode)
-	}
-	return fmt.Sprintf("microVM API answered %d: %s", e.StatusCode, e.Message)
 }
 
 // StreamError is a failure after the command was started: it may have run,
@@ -131,92 +73,42 @@ func (e *StreamError) Error() string {
 // Unwrap returns the cause.
 func (e *StreamError) Unwrap() error { return e.Err }
 
-// transport bounds connecting and waiting for an answer's headers like the
-// SDK's, and leaves a running command's stream unbounded.
-var transport = func() *http.Transport {
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-	t.TLSHandshakeTimeout = 10 * time.Second
-	t.ResponseHeaderTimeout = 120 * time.Second
-	return t
-}()
+// admissionTimeout bounds the admission.
+const admissionTimeout = 2 * time.Minute
 
-// connectTimeout bounds a connect, which may resume a paused microVM.
-const connectTimeout = 2 * time.Minute
-
-// http is the client the requests go with. It follows no redirect: the API
-// key and the access token must never reach another host.
-func (c *Client) http() *http.Client {
-	hc := http.Client{Transport: transport}
-	if c.HTTP != nil {
-		hc = *c.HTTP
-	}
-	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &hc
-}
-
-// Connect resumes the microVM if it is paused and returns its access token.
-// It asks the runtime to keep the microVM running for the lease (0 is the
-// runtime's default, 300 s); a runtime that refuses that lifetime (400) is
-// asked once more without one, and the refusal is a warning.
-func (c *Client) Connect(ctx context.Context, microVMID string, lease time.Duration) (*MicroVM, error) {
-	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+// admit asks for the microVM's lifetime before the command is started: an
+// error means that nothing was started.
+func (c *Client) admit(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, admissionTimeout)
 	defer cancel()
-	u := "https://api." + c.Domain + "/v2/sandboxes/" + url.PathEscape(microVMID) + "/connect"
-	seconds := int(leaseDuration(lease) / time.Second)
-	body := []byte(fmt.Sprintf(`{"timeout":%d}`, seconds))
-	sb, err := c.connect(ctx, u, body)
-	if err == nil {
-		sb.lease = leaseDuration(lease)
-	}
-	var apiErr *APIError
-	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
-		if sb, err = c.connect(ctx, u, nil); err == nil {
-			sb.lease = defaultLease
-			c.warn(fmt.Sprintf("the runtime refused a microVM lifetime of %d s (%s); the CLI extends it by the runtime's default lifetime, %d s", seconds, apiErr.Message, int(defaultLease/time.Second)))
-		}
-	}
-	return sb, err
+	return c.refresh(ctx)
 }
 
-// connect sends one connect, with body when it is not nil.
-func (c *Client) connect(ctx context.Context, u string, body []byte) (*MicroVM, error) {
-	var rd io.Reader = http.NoBody
-	if body != nil {
-		rd = bytes.NewReader(body)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, rd)
+// refresh asks to keep the microVM running for its lease from now.
+func (c *Client) refresh(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/refreshes", http.NoBody)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	req.Header.Set("X-API-Key", c.APIKey)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	sent := c.clock().Now()
-	resp, err := c.http().Do(req)
+	resp, err := c.Do(req)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}
+
+// Do sends req; every answer that is not a success is an [emma.APIError].
+// Client is the connect client's HTTP client too, so that a refusal keeps its
+// status, code and message there.
+func (c *Client) Do(req *http.Request) (*http.Response, error) {
+	resp, err := c.HTTP.Do(req)
+	if err != nil || resp.StatusCode/100 == 2 {
+		return resp, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		// A cut answer is a network failure, like one with no answer.
-		return nil, &url.Error{Op: "read", URL: u, Err: err}
-	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		var e struct {
-			Message string `json:"message"`
-		}
-		_ = json.Unmarshal(b, &e)
-		return nil, &APIError{StatusCode: resp.StatusCode, Message: e.Message}
-	}
-	var sb MicroVM
-	if err := json.Unmarshal(b, &sb); err != nil || sb.MicroVMID == "" {
-		return nil, &APIError{StatusCode: resp.StatusCode, Message: "unreadable connect answer"}
-	}
-	sb.connected = sent
-	return &sb, nil
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	return nil, emma.NewAPIError(resp, body)
 }
 
 // Result is how a command ended.
@@ -233,18 +125,33 @@ type Result struct {
 }
 
 // failure classifies a failed start or stream. The start request was sent:
-// unless the agent refused it, was never reached, or itself reported that it
-// started nothing, the command may have started before the first event.
+// unless it was refused, never reached the gateway, or the agent itself
+// reported that it started nothing, the command may have started before the
+// first event.
 func failure(ctx context.Context, err error, started bool) error {
+	var apiErr *emma.APIError
 	switch {
 	case started || ctx.Err() != nil:
 		return &StreamError{Err: err}
+	case errors.As(err, &apiErr) && refused(apiErr.StatusCode):
+		return apiErr
 	case reportsNothingStarted(err):
 		return &NotStartedError{Err: err}
 	case notStarted(err):
 		return err
 	}
 	return &StreamError{Err: err}
+}
+
+// refused reports whether an answer with status says that the gateway did not
+// pass the request on. Any other failure status may come after the agent got it.
+func refused(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+		http.StatusConflict, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
 }
 
 // reportsNothingStarted reports whether err is the agent's own error frame
@@ -284,23 +191,4 @@ func write(d *process.ProcessEvent_DataEvent, stdout, stderr io.Writer) error {
 		_, err = stdout.Write(d.GetPty())
 	}
 	return err
-}
-
-// IsAuth reports whether err is the runtime refusing the key or the token.
-func IsAuth(err error) bool {
-	var apiErr *APIError
-	if errors.As(err, &apiErr) {
-		return apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden
-	}
-	var cerr *connect.Error
-	if errors.As(err, &cerr) {
-		return cerr.Code() == connect.CodeUnauthenticated || cerr.Code() == connect.CodePermissionDenied
-	}
-	return false
-}
-
-// ValidDomain reports whether d is a bare domain name, without scheme, path
-// or port.
-func ValidDomain(d string) bool {
-	return d != "" && !strings.ContainsAny(d, "/:@ ") && !strings.HasPrefix(d, ".") && !strings.HasSuffix(d, ".")
 }

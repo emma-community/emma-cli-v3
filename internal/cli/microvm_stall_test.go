@@ -2,8 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
-	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -278,36 +276,5 @@ func TestMicroVMExec_SilentCommandStalledStderrTimeoutReturns(t *testing.T) {
 	}
 	if got := stuck.first(); !strings.HasPrefix(got, "Error: the command ran past --timeout 2s") {
 		t.Errorf("the reader stopped at %q, want the final error", got)
-	}
-}
-
-// A stderr paused before the run: the connect's warning, a refused lifetime,
-// is waited for diagnosticBudget at most, the command runs and its exit code
-// arrives.
-func TestMicroVMExec_StalledStderrAtConnectReturns(t *testing.T) {
-	stuck := newStuckWriter(t)
-	h, _, rt := microVMHarness(t)
-	h.configure = func(a *App) { a.IO.Err = stuck }
-	rt.OnConnect(func(w http.ResponseWriter, r *http.Request) {
-		if body, _ := io.ReadAll(r.Body); len(body) > 0 {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"code":400,"message":"timeout too long"}`))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"sandboxID": testutil.MicroVMID, "templateID": "base", "clientID": "00000000", "envdVersion": "0.2.0",
-			"envdAccessToken": testutil.MicroVMAccessToken, "domain": testutil.MicroVMDomain,
-		})
-	})
-	rt.Stream(testutil.Run([]byte("done"), nil, 0), nil)
-	ch := runAsync(h, "microvm", "exec", microVMInstance, "--", "make")
-	r := awaitStalledRun(t, ch)
-	if r.code != exitcode.OK || r.out != "done" {
-		t.Errorf("code %d, stdout %q", r.code, r.out)
-	}
-	if got := stuck.first(); !strings.HasPrefix(got, "Warning: the runtime refused a microVM lifetime") {
-		t.Errorf("the reader stopped at %q, want the connect's warning", got)
 	}
 }

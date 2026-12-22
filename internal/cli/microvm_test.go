@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -11,29 +12,25 @@ import (
 
 	emma "github.com/emma-community/emma-go-sdk-v3"
 
-	"github.com/emma-community/emma-cli-v3/internal/config"
 	"github.com/emma-community/emma-cli-v3/internal/exitcode"
 	"github.com/emma-community/emma-cli-v3/internal/testutil"
 )
 
-const microVMInstance = "00000000-0000-4000-8000-0000000005b0"
+const microVMInstance = testutil.MicroVMInstanceID
 
-// microVMHarness runs the CLI against the fake gateway, which holds the
-// microVM instance, and the fake microVM runtime, with the microVM settings
-// in the environment.
+// microVMHarness runs the CLI, logged in, against the fake gateway, which
+// holds the microVM instance and leads to its fake runtime.
 func microVMHarness(t *testing.T) (*harness, *testutil.Gateway, *testutil.MicroVMRuntime) {
 	t.Helper()
 	gw := testutil.NewGateway(t)
-	rt := testutil.NewMicroVMRuntime(t)
+	rt := testutil.NewMicroVMRuntime(t, gw)
 	gw.On("GET", "{scope}/product-instances/"+microVMInstance, testutil.Reply(http.StatusOK, "instance-microvm.json"))
 	gw.On("GET", "{scope}/product-instances/"+testutil.VMID, testutil.Reply(http.StatusOK, "instance-vm-on.json"))
 	h := newHarness(t)
-	h.http = rt.Client(gw)
+	h.http = rt.Client()
 	h.env[emma.EnvAPIURL] = gw.URL()
 	h.env[emma.EnvClientID] = testutil.ClientID
 	h.env[emma.EnvClientSecret] = testutil.ClientSecret
-	h.env[config.EnvMicroVMDomain] = testutil.MicroVMDomain
-	h.env[config.EnvMicroVMAPIKey] = testutil.MicroVMAPIKey
 	return h, gw, rt
 }
 
@@ -48,12 +45,6 @@ func TestMicroVMExec_StreamsTheOutput(t *testing.T) {
 	if len(starts) != 1 || starts[0].GetProcess().GetCmd() != "sh" ||
 		strings.Join(starts[0].GetProcess().GetArgs(), "|") != "-c|echo hello; echo warn >&2" {
 		t.Errorf("start %v", starts)
-	}
-	if keys := rt.Keys(); len(keys) != 1 || keys[0] != testutil.MicroVMAPIKey {
-		t.Errorf("connect keys %q", keys)
-	}
-	if strings.Contains(r.out+r.err, testutil.MicroVMAPIKey) || strings.Contains(strings.ToLower(r.out+r.err), "e2b") {
-		t.Errorf("output leaks the key or the runtime's name: %q %q", r.out, r.err)
 	}
 }
 
@@ -121,61 +112,50 @@ func TestMicroVMExec_Usage(t *testing.T) {
 	}
 }
 
-// The feature was never released: the sandbox names are gone with no alias.
+// The sandbox names were never released, and the microVM runtime needs no
+// settings of its own: neither has an alias.
 func TestMicroVM_OldNamesAreUnknown(t *testing.T) {
 	h, gw, _ := microVMHarness(t)
 	h.login(gw, "dev")
 	if r := h.run("sandbox", "exec", microVMInstance, "--", "id"); r.code != exitcode.Usage || !strings.Contains(r.err, "unknown command") {
 		t.Errorf("emma sandbox: %d %s", r.code, r.err)
 	}
-	for _, key := range []string{"sandbox-domain", "sandbox-api-key"} {
-		if r := h.run("config", "set", key, "x"); r.code != exitcode.Usage || !strings.Contains(r.err, "microvm-domain, microvm-api-key") {
+	for _, key := range []string{"sandbox-domain", "sandbox-api-key", "microvm-domain", "microvm-api-key"} {
+		if r := h.run("config", "set", key, "x"); r.code != exitcode.Usage || !strings.Contains(r.err, "want one of contour, api-url, project-group\n") {
 			t.Errorf("config set %s: %d %s", key, r.code, r.err)
 		}
 	}
-	// The old environment variables no longer configure anything.
-	delete(h.env, config.EnvMicroVMDomain)
-	h.env["EMMA_SANDBOX_DOMAIN"] = testutil.MicroVMDomain
-	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Usage || !strings.Contains(r.err, "emma config set microvm-domain") {
-		t.Errorf("EMMA_SANDBOX_DOMAIN: %d %s", r.code, r.err)
+}
+
+// A context that still holds the removed settings works as one without them.
+func TestMicroVMExec_OldContext(t *testing.T) {
+	h, gw, _ := microVMHarness(t)
+	delete(h.env, emma.EnvClientSecret)
+	h.login(gw, "dev")
+	old, err := os.ReadFile(h.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old = bytes.Replace(old, []byte("client-id:"), []byte("microvm-domain: old.example\n      microvm-api-key: old-key\n      client-id:"), 1)
+	if err := os.WriteFile(h.cfgPath, old, 0o600); err != nil { //nolint:gosec // the test's own temp file
+		t.Fatal(err)
+	}
+	if !bytes.Contains(old, []byte("microvm-api-key")) {
+		t.Fatalf("the old config file: %s", old)
+	}
+	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != 0 || r.out != "ok\n" || r.err != "" {
+		t.Errorf("code %d, stdout %q, stderr %q", r.code, r.out, r.err)
 	}
 }
 
-func TestMicroVMExec_Settings(t *testing.T) {
+func TestMicroVMExec_NotLoggedIn(t *testing.T) {
 	h, _, rt := microVMHarness(t)
-	delete(h.env, config.EnvMicroVMDomain)
-	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Usage || !strings.Contains(r.err, "emma config set microvm-domain") {
-		t.Errorf("no domain: %d %s", r.code, r.err)
-	}
-	h.env[config.EnvMicroVMDomain] = "https://microvm.test"
-	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Usage || !strings.Contains(r.err, "bare domain") {
-		t.Errorf("bad domain: %d %s", r.code, r.err)
-	}
-	h.env[config.EnvMicroVMDomain] = testutil.MicroVMDomain
-	delete(h.env, config.EnvMicroVMAPIKey)
-	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Auth || !strings.Contains(r.err, "no microVM API key") {
-		t.Errorf("no key: %d %s", r.code, r.err)
-	}
-	if len(rt.Hosts()) != 0 {
-		t.Errorf("the runtime was called: %q", rt.Hosts())
-	}
-
-	// The settings come from the context too; the environment wins.
-	h.writeConfig(&config.Config{CurrentContext: "dev", Contexts: []config.Context{{
-		Name: "dev", APIURL: h.env[emma.EnvAPIURL], ClientID: testutil.ClientID, ClientSecret: testutil.ClientSecret,
-		MicroVMDomain: testutil.MicroVMDomain, MicroVMAPIKey: testutil.MicroVMAPIKey,
-	}}})
-	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != 0 {
-		t.Errorf("from the config: %d %s", r.code, r.err)
-	}
-	h.env[config.EnvMicroVMAPIKey] = "wrong"
-	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Auth || !strings.Contains(r.err, "the microVM API refused the API key") {
-		t.Errorf("env wins: %d %s", r.code, r.err)
-	}
 	delete(h.env, emma.EnvClientSecret)
-	h.writeConfig(&config.Config{})
 	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Auth || !strings.Contains(r.err, "not logged in") {
-		t.Errorf("not logged in: %d %s", r.code, r.err)
+		t.Errorf("%d %s", r.code, r.err)
+	}
+	if len(rt.Admissions()) != 0 {
+		t.Error("the microVM was called")
 	}
 }
 
@@ -188,54 +168,8 @@ func TestMicroVMExec_NotAMicroVM(t *testing.T) {
 	if e := decode(t, r.err); e["code"] != "NOT_A_MICROVM" || !strings.Contains(e["error"].(string), "no sandboxId attribute") {
 		t.Errorf("stderr %v", e)
 	}
-	if len(rt.Hosts()) != 0 {
-		t.Errorf("the runtime was called: %q", rt.Hosts())
-	}
-}
-
-func TestMicroVMExec_RuntimeRefusals(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		connect http.HandlerFunc
-		stream  error
-		code    int
-		report  string
-	}{
-		{"gone", testutil.Reply(http.StatusNotFound, `{"code":404,"message":"microVM not found"}`), nil, exitcode.APIRefusal, "NOT_FOUND"},
-		{"forbidden", testutil.Reply(http.StatusForbidden, `{"code":403,"message":"no"}`), nil, exitcode.Auth, "AUTH"},
-		{"runtime down", testutil.Reply(http.StatusBadGateway, ``), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
-		{"unreadable success", testutil.Reply(http.StatusOK, `<html>`), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
-		{"busy", testutil.Reply(http.StatusTooManyRequests, `{"code":429,"message":"slow down"}`), nil, exitcode.Unknown, "NO_USABLE_ANSWER"},
-		// The agent's own word that nothing was started; the other codes before an event stay unknown.
-		{"agent says nothing started", nil, connect.NewError(connect.CodeUnavailable, errors.New("reset")), exitcode.Unknown, "NO_USABLE_ANSWER"},
-		{"agent fails before the first event", nil, connect.NewError(connect.CodeInternal, errors.New("oops")), exitcode.Unknown, "OUTCOME_UNKNOWN"},
-		{"agent refuses", nil, connect.NewError(connect.CodeInvalidArgument, errors.New("bad cwd")), exitcode.APIRefusal, "MICROVM_REFUSED"},
-		{"agent token", nil, connect.NewError(connect.CodeUnauthenticated, errors.New("bad token")), exitcode.Auth, "AUTH"},
-	} {
-		h, _, rt := microVMHarness(t)
-		if tc.connect != nil {
-			rt.OnConnect(tc.connect)
-		}
-		if tc.stream != nil {
-			rt.Stream(nil, tc.stream)
-		}
-		r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "id")
-		if r.code != tc.code {
-			t.Errorf("%s: code %d: %s", tc.name, r.code, r.err)
-			continue
-		}
-		e := decode(t, r.err)
-		if e["code"] != tc.report || strings.Count(e["error"].(string), "retrying is safe") > 1 {
-			t.Errorf("%s: stderr %v", tc.name, e)
-		}
-	}
-
-	// An agent that cannot be reached never got the command.
-	h, _, rt := microVMHarness(t)
-	rt.Unreachable()
-	r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "id")
-	if e := decode(t, r.err); r.code != exitcode.Unknown || e["code"] != "NO_USABLE_ANSWER" || !strings.Contains(e["error"].(string), "retrying is safe") {
-		t.Errorf("agent unreachable: %d %v", r.code, e)
+	if len(rt.Admissions()) != 0 || len(rt.Starts()) != 0 {
+		t.Error("the microVM was called")
 	}
 }
 
@@ -249,14 +183,6 @@ func TestMicroVMExec_BrokenAfterStart(t *testing.T) {
 	if e := decode(t, r.err); e["code"] != exitcode.CodeOutcomeUnknown || strings.Contains(e["error"].(string), "retrying is safe") ||
 		!strings.Contains(e["error"].(string), "the microVM may have paused") {
 		t.Errorf("stderr %v", e)
-	}
-}
-
-func TestStatusCode(t *testing.T) {
-	for status, want := range map[int]string{404: "NOT_FOUND", 409: "CONFLICT", 418: "IM_A_TEAPOT", 599: "UNKNOWN"} {
-		if got := statusCode(status); got != want {
-			t.Errorf("statusCode(%d) = %q", status, got)
-		}
 	}
 }
 
@@ -322,46 +248,5 @@ func TestMicroVMExec_StreamIsNotCapped(t *testing.T) {
 	r := h.run("microvm", "exec", microVMInstance, "--", "cat")
 	if r.code != 0 || len(r.out) != wantCap+1 {
 		t.Errorf("code %d, %d bytes reached the terminal", r.code, len(r.out))
-	}
-}
-
-// What the runtime says about a connect it refuses for the microVM's lifetime
-// or state is kept, with what it means for the person.
-func TestMicroVMExec_ConnectRefusalHints(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		report string
-		want   []string
-		not    string
-	}{
-		{"limit", 400, `{"code":400,"message":"timeout is longer than the maximum instance length"}`, "BAD_REQUEST",
-			[]string{"timeout is longer than the maximum instance length", "maximum lifetime"}, "not running"},
-		{"limit without a message", 400, ``, "BAD_REQUEST", []string{"Bad Request", "maximum lifetime"}, "not running"},
-		{"not running", 409, `{"code":409,"message":"sandbox is not running"}`, "CONFLICT",
-			[]string{"sandbox is not running", "the microVM is not running"}, "maximum lifetime"},
-		{"not running without a message", 409, ``, "CONFLICT", []string{"Conflict", "the microVM is not running"}, "maximum lifetime"},
-		{"not found is a killed microVM", 404, `{"code":404,"message":"microVM not found"}`, "NOT_FOUND",
-			[]string{"microVM not found", "the microVM is killed: it was deleted or its time ran out"}, "maximum lifetime"},
-		{"killed without a message", 404, ``, "NOT_FOUND", []string{"Not Found", "the microVM is killed"}, "not running"},
-	} {
-		h, _, rt := microVMHarness(t)
-		rt.OnConnect(testutil.Reply(tc.status, tc.body))
-		r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "id")
-		if r.code != exitcode.APIRefusal {
-			t.Errorf("%s: code %d: %s", tc.name, r.code, r.err)
-			continue
-		}
-		e := decode(t, r.err)
-		msg, _ := e["error"].(string)
-		if e["code"] != tc.report || strings.Contains(msg, tc.not) || strings.Contains(msg, testutil.MicroVMAPIKey) {
-			t.Errorf("%s: %v", tc.name, e)
-		}
-		for _, w := range tc.want {
-			if !strings.Contains(msg, w) {
-				t.Errorf("%s: message %q lacks %q", tc.name, msg, w)
-			}
-		}
 	}
 }

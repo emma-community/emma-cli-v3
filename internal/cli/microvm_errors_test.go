@@ -3,169 +3,292 @@ package cli
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
-	"net/url"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
+
+	emma "github.com/emma-community/emma-go-sdk-v3"
+	"github.com/emma-community/emma-go-sdk-v3/gen/broker"
 
 	"github.com/emma-community/emma-cli-v3/internal/exitcode"
 	"github.com/emma-community/emma-cli-v3/internal/microvm"
 	"github.com/emma-community/emma-cli-v3/internal/testutil"
 )
 
-const (
-	apiKeyRefused  = "the microVM API refused the API key"                         //nolint:gosec // an error message, not a credential
-	tokenRefused   = "the microVM agent refused the access token the API returned" //nolint:gosec // an error message, not a credential
-	connectNoReply = "the runtime did not answer the connect (it may have resumed the microVM); no command was started"
-)
+// report is what an exec that failed must say under -o json.
+type report struct {
+	exit int
+	code string
+	// status is the API's answer; 0 when there was none.
+	status int
+	// want is in the message.
+	want []string
+}
 
-// F6: a refusal of the API key and a refusal of the access token are both
-// AUTH (exit 6), and the message says which of the two it was.
-func TestMicroVMError_AuthNamesTheSource(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		err     error
-		want    string
-		notWant string
-	}{
-		{"API 401", &microvm.APIError{StatusCode: http.StatusUnauthorized, Message: "bad key"}, apiKeyRefused, "agent"},
-		{"API 403", &microvm.APIError{StatusCode: http.StatusForbidden}, apiKeyRefused, "agent"},
-		{"agent unauthenticated", connect.NewError(connect.CodeUnauthenticated, errors.New("bad token")), tokenRefused, "API key"},
-		{"agent permission denied", connect.NewError(connect.CodePermissionDenied, errors.New("no")), tokenRefused, "API key"},
-	} {
-		err := microVMError(context.Background(), tc.err)
-		if exitcode.Of(err) != exitcode.Auth {
-			t.Errorf("%s: exit %d: %v", tc.name, exitcode.Of(err), err)
-			continue
+func (want report) check(t *testing.T, r result) {
+	t.Helper()
+	e := decode(t, r.err)
+	status, _ := e["status"].(float64)
+	if r.code != want.exit || e["code"] != want.code || int(status) != want.status {
+		t.Errorf("exit %d, report %v: want exit %d, %s, status %d", r.code, e, want.exit, want.code, want.status)
+	}
+	msg, _ := e["error"].(string)
+	for _, w := range want.want {
+		if !strings.Contains(msg, w) {
+			t.Errorf("message %q lacks %q", msg, w)
 		}
-		if msg := err.Error(); !strings.Contains(msg, tc.want) || strings.Contains(msg, tc.notWant) {
-			t.Errorf("%s: message %q", tc.name, msg)
-		}
+	}
+	if want.code == exitcode.CodeOutcomeUnknown && strings.Contains(msg, "is safe") {
+		t.Errorf("message %q calls a retry safe", msg)
 	}
 }
 
-// F8: a connect that got no answer says that no command was started; the
-// same words are never used for a failed start.
-func TestMicroVMError_ConnectNoAnswer(t *testing.T) {
-	timeout := &url.Error{Op: "Post", URL: "https://api.microvm.test/v2/sandboxes/x/connect", Err: context.DeadlineExceeded}
-	dial := &url.Error{Op: "Post", URL: "https://api.microvm.test", Err: &net.OpError{Op: "dial", Err: errors.New("refused")}}
-	cut := &url.Error{Op: "read", URL: "https://api.microvm.test", Err: errors.New("unexpected EOF")}
+// answers runs one exec whose admission, then one whose start, is answered by h.
+func answers(t *testing.T, h http.HandlerFunc, admission, start report) {
+	t.Helper()
+	t.Run("admission", func(t *testing.T) {
+		cli, _, rt := microVMHarness(t)
+		rt.OnAdmission(h)
+		admission.check(t, cli.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make"))
+		if got := rt.Starts(); len(got) != 0 {
+			t.Errorf("started after a failed admission: %v", got)
+		}
+	})
+	t.Run("start", func(t *testing.T) {
+		cli, gw, rt := microVMHarness(t)
+		rt.OnStart(h)
+		start.check(t, cli.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make"))
+		if n := len(gw.Requests("POST", testutil.MicroVMStart)); n != 1 && start.status != http.StatusUnauthorized {
+			t.Errorf("%d starts: want one", n)
+		}
+	})
+}
+
+// A refusal of the gateway or the broker means the same for the admission
+// and for the start: nothing was started. The server's message comes first,
+// what to do about it after it.
+func TestMicroVMExec_Refused(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		err  error
-		want bool
+		h    http.HandlerFunc
+		want report
 	}{
-		{"connect timeout", timeout, true},
-		{"connect dial failure", dial, true},
-		{"connect answer cut", cut, true},
-		{"start unavailable", connect.NewError(connect.CodeUnavailable, errors.New("reset")), false},
-		{"start deadline", connect.NewError(connect.CodeDeadlineExceeded, errors.New("slow")), false},
-		{"started stream broke", &microvm.StreamError{Err: errors.New("eof")}, false},
+		{"bad request", testutil.Reply(http.StatusBadRequest, `{"code":"BAD_REQUEST","message":"malformed"}`),
+			report{exitcode.APIRefusal, "BAD_REQUEST", 400, []string{"malformed"}}},
+		{"token refused", testutil.Reply(http.StatusUnauthorized, `{"code":"UNAUTHORIZED","message":"expired"}`),
+			report{exitcode.Auth, "UNAUTHORIZED", 401, []string{"expired"}}},
+		{"no OPERATE", testutil.OperateNotAllowed, report{exitcode.Auth, "FORBIDDEN", 403, []string{"Access denied", hintOperate}}},
+		{"instance deleted", testutil.InstanceNotFound,
+			report{exitcode.APIRefusal, "NOT_FOUND", 404, []string{"Product Instance not found", hintKilled}}},
+		{"sandbox deleted", testutil.SandboxNotFound,
+			report{exitcode.APIRefusal, "NOT_FOUND", 404, []string{"microVM sandbox not found", hintKilled}}},
+		{"conflict", testutil.Reply(http.StatusConflict, `{"code":"CONFLICT","message":"busy"}`),
+			report{exitcode.APIRefusal, "CONFLICT", 409, []string{"busy"}}},
+		{"powered off", testutil.NotPoweredOn,
+			report{exitcode.APIRefusal, "UNPROCESSABLE_CONTENT", 422, []string{"not powered on", hintNotPoweredOn}}},
+		{"paused or at its maximum run time", testutil.PausedOrTimeUp,
+			report{exitcode.APIRefusal, "UNPROCESSABLE_CONTENT", 422, []string{"the microVM is paused or has reached its maximum run time"}}},
+		{"no sandbox yet", testutil.NoSandboxYet, report{exitcode.APIRefusal, "UNPROCESSABLE_CONTENT", 422, nil}},
+		{"the proxy's own 404 has no code and no hint", testutil.ProxyFailure(http.StatusNotFound),
+			report{exitcode.APIRefusal, "UNKNOWN", 404, []string{"Not Found"}}},
 	} {
-		err := microVMError(context.Background(), tc.err)
-		// The connect may have resumed the microVM: that is a write, so the
-		// CLI never says a retry is safe.
-		if tc.want && (exitcode.Of(err) != exitcode.Unknown || exitcode.Describe(err).Code != exitcode.CodeNoUsableAnswer ||
-			strings.Contains(err.Error(), "safe")) {
-			t.Errorf("%s: %T %v", tc.name, err, err)
-		}
-		if got := strings.Contains(err.Error(), connectNoReply); got != tc.want {
-			t.Errorf("%s: connect message %v, want %v: %q", tc.name, got, tc.want, err)
-		}
+		t.Run(tc.name, func(t *testing.T) { answers(t, tc.h, tc.want, tc.want) })
 	}
-}
-
-// timeoutRT fails every call to the runtime API as a timeout, as a network
-// that never answers would.
-type timeoutRT struct{ next http.RoundTripper }
-
-type timeoutErr struct{}
-
-func (timeoutErr) Error() string   { return "i/o timeout" }
-func (timeoutErr) Timeout() bool   { return true }
-func (timeoutErr) Temporary() bool { return true }
-
-func (r timeoutRT) RoundTrip(req *http.Request) (*http.Response, error) {
-	if strings.HasPrefix(req.URL.Hostname(), "api."+testutil.MicroVMDomain) {
-		return nil, timeoutErr{}
-	}
-	return r.next.RoundTrip(req)
-}
-
-func TestMicroVMExec_ConnectNoAnswerEndToEnd(t *testing.T) {
+	// Only the refusals that name one get a hint.
 	h, _, rt := microVMHarness(t)
-	h.http.Transport = timeoutRT{next: h.http.Transport}
-	r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "id")
-	e := decode(t, r.err)
-	if r.code != exitcode.Unknown || e["code"] != exitcode.CodeNoUsableAnswer || !strings.Contains(e["error"].(string), connectNoReply) {
-		t.Fatalf("code %d, stderr %v", r.code, e)
-	}
-	if len(rt.Starts()) != 0 {
-		t.Errorf("a command was started: %v", rt.Starts())
+	rt.OnAdmission(testutil.PausedOrTimeUp)
+	if r := h.run("microvm", "exec", microVMInstance, "--", "make"); strings.Contains(r.err, "resume") || strings.Contains(r.err, hintKilled) {
+		t.Errorf("stderr %q", r.err)
 	}
 }
 
-// The two refusals stay distinguishable on the real path too.
-func TestMicroVMExec_AuthSourcesEndToEnd(t *testing.T) {
-	h, _, rt := microVMHarness(t)
-	rt.OnConnect(testutil.Reply(http.StatusUnauthorized, `{"code":401,"message":"bad key"}`))
-	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Auth || !strings.Contains(r.err, apiKeyRefused) {
-		t.Errorf("API key: %d %s", r.code, r.err)
+// Any other answer to the admission left nothing started; to the start it
+// leaves the outcome unknown, whatever code the body carries.
+func TestMicroVMExec_NoUsableAnswer(t *testing.T) {
+	for _, status := range []int{308, 408, 425, 429, 500, 502, 503, 504} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			answers(t, testutil.ProxyFailure(status),
+				report{exitcode.Unknown, exitcode.CodeNoUsableAnswer, status, nil},
+				report{exitcode.Unknown, exitcode.CodeOutcomeUnknown, status, []string{hintMaybePaused}})
+		})
 	}
-	h, _, rt = microVMHarness(t)
-	rt.Stream(nil, connect.NewError(connect.CodeUnauthenticated, errors.New("bad token")))
-	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != exitcode.Auth || !strings.Contains(r.err, tokenRefused) {
-		t.Errorf("token: %d %s", r.code, r.err)
-	}
-	// A failed start keeps its own words.
-	h, _, rt = microVMHarness(t)
-	rt.Stream(nil, connect.NewError(connect.CodeUnavailable, errors.New("reset")))
-	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); strings.Contains(r.err, connectNoReply) {
-		t.Errorf("start failure used the connect message: %s", r.err)
+	t.Run("a body with a code", func(t *testing.T) {
+		answers(t, testutil.Reply(http.StatusServiceUnavailable, `{"code":"SERVICE_UNAVAILABLE","message":"down"}`),
+			report{exitcode.Unknown, "SERVICE_UNAVAILABLE", 503, []string{"down"}},
+			report{exitcode.Unknown, exitcode.CodeOutcomeUnknown, 503, []string{"down"}})
+	})
+	t.Run("connection cut", func(t *testing.T) {
+		answers(t, testutil.CutConnection,
+			report{exitcode.Unknown, exitcode.CodeNoUsableAnswer, 0, []string{"nothing was written"}},
+			report{exitcode.Unknown, exitcode.CodeOutcomeUnknown, 0, nil})
+	})
+	t.Run("a start that cannot connect sent nothing", func(t *testing.T) {
+		h, _, rt := microVMHarness(t)
+		rt.Unreachable()
+		report{exitcode.Unknown, exitcode.CodeNoUsableAnswer, 0, []string{"retrying is safe"}}.
+			check(t, h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make"))
+	})
+}
+
+// A redirect is an answer like any other: the token never follows it.
+func TestMicroVMExec_NoRedirect(t *testing.T) {
+	h, gw, rt := microVMHarness(t)
+	gw.On("POST", "{scope}/elsewhere", testutil.Reply(http.StatusNoContent, ""))
+	rt.OnAdmission(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, gw.Scope()+"/elsewhere", http.StatusTemporaryRedirect)
+	})
+	report{exitcode.Unknown, exitcode.CodeNoUsableAnswer, http.StatusTemporaryRedirect, nil}.
+		check(t, h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make"))
+	if n := len(gw.Requests("POST", "{scope}/elsewhere")); n != 0 || len(rt.Starts()) != 0 {
+		t.Errorf("%d redirects followed, starts %v", n, rt.Starts())
 	}
 }
 
 const notStartedMsg = "the runtime reports that nothing was started in the microVM; verify before re-running a command that is not idempotent"
 
-// F2: the agent's own "nothing was started" before any event is exit 5 with
-// the report code NO_USABLE_ANSWER, and the message tells the user to verify;
-// the CLI never says that running it again is safe.
-func TestMicroVMExec_NotStartedEndToEnd(t *testing.T) {
-	for _, code := range []connect.Code{connect.CodeUnavailable, connect.CodeDeadlineExceeded} {
-		h, _, rt := microVMHarness(t)
-		rt.Stream(nil, connect.NewError(code, errors.New("the microVM is frozen")))
-		r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make")
-		e := decode(t, r.err)
-		msg, _ := e["error"].(string)
-		if r.code != exitcode.Unknown || e["code"] != exitcode.CodeNoUsableAnswer || !strings.Contains(msg, notStartedMsg) ||
-			strings.Contains(msg, "retrying is safe") || strings.Contains(msg, "running it again is safe") {
-			t.Errorf("%v: exit %d, stderr %v", code, r.code, e)
-		}
-	}
-	// Plain text output too.
-	h, _, rt := microVMHarness(t)
-	rt.Stream(nil, connect.NewError(connect.CodeUnavailable, errors.New("the microVM is frozen")))
-	if r := h.run("microvm", "exec", microVMInstance, "--", "make"); r.code != exitcode.Unknown || !strings.Contains(r.err, notStartedMsg) {
-		t.Errorf("text: exit %d: %s", r.code, r.err)
+// The agent's own errors come inside a stream the gateway answered with 200.
+// Its "nothing was started" before any event is NO_USABLE_ANSWER, and the
+// message tells the user to verify; after an event the outcome is unknown.
+func TestMicroVMExec_AgentErrors(t *testing.T) {
+	started := testutil.Run([]byte("half"), nil, 0)[:2]
+	for _, tc := range []struct {
+		name   string
+		events int
+		code   connect.Code
+		want   report
+	}{
+		{"nothing started", 0, connect.CodeUnavailable, report{exitcode.Unknown, exitcode.CodeNoUsableAnswer, 0, []string{notStartedMsg}}},
+		{"nothing started in time", 0, connect.CodeDeadlineExceeded, report{exitcode.Unknown, exitcode.CodeNoUsableAnswer, 0, []string{notStartedMsg}}},
+		{"fails before the first event", 0, connect.CodeInternal, report{exitcode.Unknown, exitcode.CodeOutcomeUnknown, 0, nil}},
+		{"refuses the command", 0, connect.CodeInvalidArgument, report{exitcode.APIRefusal, "MICROVM_REFUSED", 0, []string{"oops"}}},
+		{"refuses the platform", 0, connect.CodeUnauthenticated, report{exitcode.Auth, "AUTH", 0, []string{msgAgentRefused}}},
+		{"denies the platform", 0, connect.CodePermissionDenied, report{exitcode.Auth, "AUTH", 0, []string{msgAgentRefused}}},
+		{"breaks after an event", 2, connect.CodeUnavailable, report{exitcode.Unknown, exitcode.CodeOutcomeUnknown, 0, []string{hintMaybePaused}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, rt := microVMHarness(t)
+			rt.Stream(started[:tc.events], connect.NewError(tc.code, errors.New("oops")))
+			r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make")
+			tc.want.check(t, r)
+			if strings.Contains(r.err, "is safe") {
+				t.Errorf("stderr %q calls a retry safe", r.err)
+			}
+		})
 	}
 }
 
-// The same codes made up by the client or sent by a proxy, or sent after the
-// first event, keep the outcome unknown (OUTCOME_UNKNOWN).
-func TestMicroVMExec_NotTheAgentsWordEndToEnd(t *testing.T) {
-	h, _, rt := microVMHarness(t)
-	rt.OnAgent(testutil.Reply(http.StatusServiceUnavailable, "unavailable"))
-	r := h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make")
-	if e := decode(t, r.err); r.code != exitcode.Unknown || e["code"] != exitcode.CodeOutcomeUnknown || strings.Contains(e["error"].(string), "is safe") {
-		t.Errorf("proxy 503: exit %d, stderr %v", r.code, e)
+// The connection of a running command is really cut, as the gateway does
+// after an hour: the outcome is unknown.
+func TestMicroVMExec_ConnectionCutMidRun(t *testing.T) {
+	h, _, rt, fc := clockedHarness(t)
+	ch := runAsync(h, "microvm", "exec", microVMInstance, "-o", "json", "--", "make")
+	fc.AwaitTimer(t, fixtureCadence)
+	rt.Break(http.ErrAbortHandler)
+	report{exitcode.Unknown, exitcode.CodeOutcomeUnknown, 0, []string{hintMaybePaused}}.check(t, awaitRun(t, ch))
+}
+
+// A kill whose signals the platform refuses is not confirmed: the command may
+// still run, and the refusal's code does not replace OUTCOME_UNKNOWN.
+func TestMicroVMExec_SignalRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		end  func(fc *testutil.FakeClock, cancel context.CancelCauseFunc)
+		want string
+	}{
+		{"timeout", []string{"--timeout", "2s"}, func(fc *testutil.FakeClock, _ context.CancelCauseFunc) { fc.Advance(2 * time.Second) },
+			"--timeout ran out"},
+		{"interrupt", nil, func(_ *testutil.FakeClock, cancel context.CancelCauseFunc) { cancel(&signalCause{sig: os.Interrupt}) },
+			"interrupted by"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, rt, fc := clockedHarness(t)
+			rt.FailSignals(testutil.PausedOrTimeUp)
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			h.ctx = ctx
+			args := append([]string{"microvm", "exec", microVMInstance, "-o", "json"}, tc.args...)
+			ch := runAsync(h, append(args, "--", "make")...)
+			fc.AwaitTimer(t, fixtureCadence)
+			tc.end(fc, cancel)
+			for _, d := range []time.Duration{microvm.KillGrace, microvm.KillConfirm} {
+				fc.AwaitTimer(t, d)
+				fc.Advance(d)
+			}
+			report{exitcode.Unknown, exitcode.CodeOutcomeUnknown, http.StatusUnprocessableEntity,
+				[]string{tc.want, "may still be running", "the microVM is paused or has reached its maximum run time"}}.check(t, awaitRun(t, ch))
+		})
 	}
-	h, _, rt = microVMHarness(t)
-	rt.Stream(testutil.Run(nil, nil, 0)[:1], connect.NewError(connect.CodeUnavailable, errors.New("the microVM is frozen")))
-	r = h.run("microvm", "exec", microVMInstance, "-o", "json", "--", "make")
-	if e := decode(t, r.err); r.code != exitcode.Unknown || e["code"] != exitcode.CodeOutcomeUnknown {
-		t.Errorf("after the start event: exit %d, stderr %v", r.code, e)
+}
+
+// The login's token is in no error and no warning.
+func TestMicroVMExec_NoTokenInTheOutput(t *testing.T) {
+	h, _, rt, fc := clockedHarness(t)
+	var token string
+	rt.OnRefresh(func(w http.ResponseWriter, r *http.Request) {
+		token = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		testutil.PausedOrTimeUp(w, r)
+	})
+	ch := runAsync(h, "microvm", "exec", microVMInstance, "--", "make")
+	fc.AwaitTimer(t, fixtureCadence)
+	fc.Advance(fixtureCadence)
+	fc.AwaitCreated(t, fixtureRetry, 2)
+	rt.Break(http.ErrAbortHandler)
+	r := awaitRun(t, ch)
+	if r.code != exitcode.Unknown || !strings.Contains(r.err, "Warning: ") || !strings.Contains(r.err, "Error: ") ||
+		token == "" || strings.Contains(r.out+r.err, token) {
+		t.Errorf("code %d, stdout %q, stderr %q", r.code, r.out, r.err)
+	}
+}
+
+func sdkClient(t *testing.T, gw *testutil.Gateway, opts ...emma.Option) *emma.Client {
+	t.Helper()
+	c, err := emma.New(context.Background(), append(opts, emma.WithCredentials(testutil.ClientID, testutil.ClientSecret), emma.WithBaseURL(gw.URL()))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// The client the CLI really uses, the SDK's default, gives up after five
+// minutes in all: a command may run longer. Its other limits, its login and
+// its refusal of redirects stay.
+func TestStreamingHTTP(t *testing.T) {
+	c := sdkClient(t, testutil.NewGateway(t))
+	sdk := c.Gen().Broker().ClientInterface.(*broker.Client).Client.(*http.Client)
+	if sdk.Timeout == 0 {
+		t.Fatal("the SDK's client has no overall timeout: the copy is not needed")
+	}
+	before := sdk.Timeout
+	hc, err := streamingHTTP(c.Gen().Broker().ClientInterface)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hc.Timeout != 0 || hc.Transport != sdk.Transport || hc.CheckRedirect == nil || sdk.Timeout != before {
+		t.Errorf("copy %+v of %+v", hc, sdk)
+	}
+}
+
+// What exec cannot get from the SDK's client fails the command before
+// anything is sent.
+func TestMicroVMExec_NoRuntimeClient(t *testing.T) {
+	gw := testutil.NewGateway(t)
+	in := &emma.Instance{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c := sdkClient(t, gw, emma.WithHTTPClient(gw.Client()))
+	a := &App{}
+	if err := a.exec(ctx, c, in, "sb-1", "true", nil, 0); !errors.Is(err, context.Canceled) {
+		t.Errorf("no scope: %v", err)
+	}
+	for _, ci := range []broker.ClientInterface{nil, &broker.Client{}} {
+		c.Gen().Broker().ClientInterface = ci
+		if err := a.exec(context.Background(), c, in, "sb-1", "true", nil, 0); err == nil || !strings.Contains(err.Error(), "does not give its HTTP client") {
+			t.Errorf("%T: %v", ci, err)
+		}
 	}
 }

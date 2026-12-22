@@ -11,7 +11,6 @@ import (
 	"github.com/emma-community/emma-cli-v3/internal/completion"
 	"github.com/emma-community/emma-cli-v3/internal/config"
 	"github.com/emma-community/emma-cli-v3/internal/exitcode"
-	"github.com/emma-community/emma-cli-v3/internal/microvm"
 	"github.com/emma-community/emma-cli-v3/internal/output"
 )
 
@@ -20,12 +19,10 @@ func (a *App) configCmd() *cobra.Command {
 		Use:   "config",
 		Short: "Show and edit the config file's contexts",
 		Long: `Show and edit the contexts in the config file (--config, else $` + config.EnvConfig + `,
-else ~/.emma/v3/config.yaml). Client secrets and microVM API keys are never
-printed.
+else ~/.emma/v3/config.yaml). Client secrets are never printed.
 
-EMMA_CLIENT_ID, EMMA_CLIENT_SECRET, EMMA_API_URL, EMMA_PROJECT_GROUP_ID,
-EMMA_MICROVM_DOMAIN and EMMA_MICROVM_API_KEY win over the selected context,
-field by field.`,
+EMMA_CLIENT_ID, EMMA_CLIENT_SECRET, EMMA_API_URL and EMMA_PROJECT_GROUP_ID
+win over the selected context, field by field.`,
 	}
 	cmd.AddCommand(a.configViewCmd(), a.getContextsCmd(), a.useContextCmd(), a.configSetCmd())
 	return cmd
@@ -119,7 +116,7 @@ func (a *App) useContextCmd() *cobra.Command {
 
 // settableKeys are the context fields `config set` edits. Credentials are
 // set only by `auth login`, which checks them.
-var settableKeys = []string{"contour", "api-url", "project-group", "microvm-domain", "microvm-api-key"}
+var settableKeys = []string{"contour", "api-url", "project-group"}
 
 func (a *App) configSetCmd() *cobra.Command {
 	return &cobra.Command{
@@ -127,16 +124,11 @@ func (a *App) configSetCmd() *cobra.Command {
 		Short: "Set a field of a context",
 		Long: `Set a field of a context (--context, else the current one):
 
-  contour          dev, staging or prod; clears api-url
-  api-url          API base URL including /external; "" clears it
-  project-group    project group UUID; "" clears it
-  microvm-domain   base domain of the microVM runtime, e.g.
-                   microvm.example.com; "" clears it
-  microvm-api-key  your company's microVM API key, read from stdin: the
-                   value must be "-"; never printed
+  contour        dev, staging or prod; clears api-url
+  api-url        API base URL including /external; "" clears it
+  project-group  project group UUID; "" clears it
 
-Credentials are changed with emma auth login, which checks them.
-EMMA_MICROVM_DOMAIN and EMMA_MICROVM_API_KEY win over the file.`,
+Credentials are changed with emma auth login, which checks them.`,
 		Args:      cobra.ExactArgs(2),
 		ValidArgs: settableKeys,
 		RunE: func(_ *cobra.Command, args []string) error {
@@ -150,25 +142,7 @@ EMMA_MICROVM_DOMAIN and EMMA_MICROVM_API_KEY win over the file.`,
 			if ctx == nil {
 				return exitcode.Usagef("no context to set: run `emma auth login` or pass --context")
 			}
-			value := args[1]
-			if args[0] == "microvm-api-key" {
-				// A key on the command line lands in the shell history.
-				if value != "-" {
-					return exitcode.Usagef("microvm-api-key: pass - and the key on stdin, or set %s", config.EnvMicroVMAPIKey)
-				}
-				// On a terminal the key is typed without echo.
-				read := a.IO.ReadLine
-				if a.IO.InTTY() {
-					read = func() (string, error) { return a.IO.Secret("MicroVM API key", "") }
-				}
-				if value, err = read(); err != nil {
-					return err
-				}
-				if value == "" {
-					return exitcode.Usagef("microvm-api-key -: stdin is empty")
-				}
-			}
-			if err := setField(ctx, args[0], value); err != nil {
+			if err := setField(ctx, args[0], args[1]); err != nil {
 				return err
 			}
 			if err := config.Save(cfg, path); err != nil {
@@ -200,13 +174,6 @@ func setField(ctx *config.Context, key, value string) error {
 			}
 		}
 		ctx.ProjectGroup = value
-	case "microvm-domain":
-		if value != "" && !microvm.ValidDomain(value) {
-			return exitcode.Usagef("microvm-domain %q: want a bare domain such as microvm.example.com", value)
-		}
-		ctx.MicroVMDomain = value
-	case "microvm-api-key":
-		ctx.MicroVMAPIKey = value
 	default:
 		return exitcode.Usagef("unknown key %q: want one of %s", key, strings.Join(settableKeys, ", "))
 	}
