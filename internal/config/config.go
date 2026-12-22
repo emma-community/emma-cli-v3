@@ -13,13 +13,10 @@
 //	    client-secret: …
 //	    project-group: …   # optional, skips the group lookup
 //	    api-url: …         # optional, overrides the contour
-//	    microvm-domain: …  # optional, for emma microvm
-//	    microvm-api-key: … # optional, for emma microvm
 //
 // The environment wins over the file, field by field, with the SDK's
 // variable names: EMMA_CLIENT_ID, EMMA_CLIENT_SECRET, EMMA_API_URL and
-// EMMA_PROJECT_GROUP_ID, and EMMA_MICROVM_DOMAIN and EMMA_MICROVM_API_KEY
-// (see [Resolve]).
+// EMMA_PROJECT_GROUP_ID (see [Resolve]).
 package config
 
 import (
@@ -54,11 +51,6 @@ type Context struct {
 	ClientID     string `yaml:"client-id" json:"client-id"`
 	ClientSecret string `yaml:"client-secret" json:"client-secret"`
 	ProjectGroup string `yaml:"project-group,omitempty" json:"project-group,omitempty"`
-	// MicroVMDomain and MicroVMAPIKey reach the microVMs of the company
-	// (emma microvm exec): the runtime's base domain and the company's
-	// microVM API key, which is never printed.
-	MicroVMDomain string `yaml:"microvm-domain,omitempty" json:"microvm-domain,omitempty"`
-	MicroVMAPIKey string `yaml:"microvm-api-key,omitempty" json:"microvm-api-key,omitempty"`
 }
 
 // ValidContour reports whether c is one of [Contours].
@@ -175,14 +167,11 @@ func (c *Config) SetContext(ctx Context) {
 	c.Contexts = append(c.Contexts, ctx)
 }
 
-// Redacted is the context with its client secret and microVM API key
-// replaced by "REDACTED", for display.
+// Redacted is the context with its client secret replaced by "REDACTED", for
+// display.
 func (c Context) Redacted() Context {
 	if c.ClientSecret != "" {
 		c.ClientSecret = "REDACTED"
-	}
-	if c.MicroVMAPIKey != "" {
-		c.MicroVMAPIKey = "REDACTED"
 	}
 	return c
 }

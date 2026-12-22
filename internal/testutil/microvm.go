@@ -1,16 +1,14 @@
 package testutil
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -22,26 +20,81 @@ import (
 	"github.com/emma-community/emma-cli-v3/internal/microvm/envd/process/processconnect"
 )
 
-// envdPort is the port of the agent in every microVM.
-const envdPort = 49983
-
-// Values of the fake microVM runtime.
 const (
-	MicroVMDomain      = "microvm.test"
-	MicroVMAPIKey      = "microvm-key-123" //nolint:gosec // the fake runtime's fake key
-	MicroVMID          = "isb7x2k9q0abc"
-	MicroVMAccessToken = "envd-token-456" //nolint:gosec // the fake runtime's fake token
+	// MicroVMInstanceID is the product instance of instance-microvm.json.
+	MicroVMInstanceID = "00000000-0000-4000-8000-0000000005b0"
+	// MicroVMID is its sandboxId.
+	MicroVMID = "isb7x2k9q0abc"
 )
 
-// MicroVMRuntime is a fake microVM runtime: its API (api.{domain}) and the
-// agent of its microVM ({port}-{id}.{domain}) on one server, told apart by
-// the Host header.
+// microVMPath is where the API serves the microVM of MicroVMInstanceID:
+// …/product-instances/{id}/microvm/{refreshes|process.Process/{Start|SendSignal}}.
+const microVMPath = "/product-instances/" + MicroVMInstanceID + "/microvm"
+
+// Paths of the microVM calls, as [Gateway.On] and [Gateway.Requests] take them.
+const (
+	MicroVMRefreshes  = "{scope}" + microVMPath + "/refreshes"
+	MicroVMStart      = "{scope}" + microVMPath + processconnect.ProcessStartProcedure
+	MicroVMSendSignal = "{scope}" + microVMPath + processconnect.ProcessSendSignalProcedure
+)
+
+// Refusals of a microVM call, as the API answers them.
+var (
+	NotPoweredOn = brokerRefusal(http.StatusUnprocessableEntity, "UNPROCESSABLE_CONTENT",
+		"Action rejected: the Product Instance is not powered on", "ERR_TARGET_NOT_RUNNABLE")
+	PausedOrTimeUp = brokerRefusal(http.StatusUnprocessableEntity, "UNPROCESSABLE_CONTENT",
+		"Action rejected: the microVM is paused or has reached its maximum run time", "ERR_TARGET_NOT_RUNNABLE")
+	NoSandboxYet = brokerRefusal(http.StatusUnprocessableEntity, "UNPROCESSABLE_CONTENT",
+		"Action rejected: the microVM has no sandbox yet", "ERR_DEPENDENCY_MISSING")
+	InstanceNotFound  = brokerRefusal(http.StatusNotFound, "NOT_FOUND", "Product Instance not found", "")
+	SandboxNotFound   = brokerRefusal(http.StatusNotFound, "NOT_FOUND", "microVM sandbox not found", "")
+	OperateNotAllowed = brokerRefusal(http.StatusForbidden, "FORBIDDEN", "Access denied", "")
+)
+
+func brokerRefusal(status int, code, msg, reason string) http.HandlerFunc {
+	body := envelope(code, msg)
+	if reason != "" {
+		body["details"] = map[string]any{"reason": reason}
+	}
+	return func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, status, body) }
+}
+
+// ProxyFailure is an answer of the runtime's proxy or the agent that is not a
+// success, as the API passes it on: the reason phrase as the message, without
+// a code.
+func ProxyFailure(status int) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, status, map[string]any{"message": http.StatusText(status)})
+	}
+}
+
+// ForwardedRefusal is the refusal of a call the gateway had forwarded, as the
+// gateway passes it on: the status is kept (400, 404, 409 or 422), and the body
+// is the gateway's own, a code and the reason phrase without details. Nothing
+// in it says whether the call took effect.
+func ForwardedRefusal(status int) http.HandlerFunc {
+	body := map[int]map[string]any{
+		http.StatusBadRequest:          envelope("BAD_REQUEST", "Action rejected: Bad Request"),
+		http.StatusNotFound:            envelope("NOT_FOUND", "Not Found"),
+		http.StatusConflict:            envelope("CONFLICT", "Action rejected: Conflict"),
+		http.StatusUnprocessableEntity: envelope("UNPROCESSABLE_CONTENT", "Action rejected: Unprocessable Content"),
+	}[status]
+	if body == nil {
+		panic(fmt.Sprintf("the gateway does not pass a %d on", status))
+	}
+	return func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, status, body) }
+}
+
+// CutConnection closes the connection without an answer.
+func CutConnection(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
+
+// MicroVMRuntime is the microVM of MicroVMInstanceID behind a fake
+// [Gateway]: its refreshes and the Process service of its agent.
 type MicroVMRuntime struct {
-	Server *httptest.Server
+	gw   *Gateway
+	envd http.Handler
 
 	mu sync.Mutex
-	// connect, when set, answers POST /v2/sandboxes/{id}/connect.
-	connect http.HandlerFunc
 	// events are what the agent streams for a start; nil events with err
 	// set fail the start.
 	events []*process.ProcessEvent
@@ -49,31 +102,29 @@ type MicroVMRuntime struct {
 	// started, when set, is closed once the agent sent the events, and the
 	// stream then stays open until the client goes away.
 	started chan struct{}
-	// agent, when set, answers every request to the agent's host instead of
-	// the Process service: a proxy in front of it, or a connection cut.
-	agent http.HandlerFunc
-	// unreachable makes connecting to the agent fail.
+	// onStart, when set, answers a start instead of the Process service.
+	onStart http.HandlerFunc
+	// unreachable makes connecting for a start or a signal fail.
 	unreachable bool
 	starts      []*process.StartRequest
-	hosts       []string
-	keys        []string
-	tokens      []string
-	// connectBodies are the bodies of the connect calls; startTimeouts the
-	// Connect-Timeout-Ms header of each start, as it came over the wire.
-	connectBodies []string
+	// startTimeouts are the Connect-Timeout-Ms header of each start, as it
+	// came over the wire; live counts the starts under way.
 	startTimeouts []string
-	// refresh, when set, answers POST /sandboxes/{id}/refreshes (else 204).
-	refresh   http.HandlerFunc
-	refreshes []Refresh
-	clock     *FakeClock
+	live          int
+	// admission and refresh, when set, answer the refreshes: those before a
+	// start and those while one is under way (else 204).
+	admission, refresh http.HandlerFunc
+	admissions         []Refresh
+	refreshes          []Refresh
+	clock              *FakeClock
 	// procs are the held commands by tag: a signal sent to one ends it.
 	procs   map[string]chan process.Signal
 	signals []SignalRecord
-	// ignore are the signals a held command ignores; signalErr fails every
-	// SendSignal; onSignal, when set, runs first on every SendSignal.
-	ignore    map[process.Signal]bool
-	signalErr error
-	onSignal  func(context.Context, process.Signal)
+	// ignore are the signals a held command ignores; signalFailure answers
+	// every SendSignal; onSignal, when set, runs first on every SendSignal.
+	ignore        map[process.Signal]bool
+	signalFailure http.HandlerFunc
+	onSignal      func(context.Context, process.Signal)
 	// push carries events (or an error that ends the stream) to a held command.
 	push chan any
 	// done is closed when the test ends: it ends the held commands, so that a
@@ -83,9 +134,7 @@ type MicroVMRuntime struct {
 
 // Refresh is a request to extend the microVM's lifetime.
 type Refresh struct {
-	// Duration is the "duration" of the body, in seconds; -1 when unreadable.
-	Duration int
-	Key      string
+	Body string
 	// At is the time of the runtime's FakeClock, when it has one.
 	At time.Time
 }
@@ -96,34 +145,45 @@ type SignalRecord struct {
 	Signal process.Signal
 }
 
-// NewMicroVMRuntime starts a fake runtime whose microVM MicroVMID prints
-// "ok\n" and exits 0; closed when t ends.
-func NewMicroVMRuntime(t testing.TB) *MicroVMRuntime {
+// NewMicroVMRuntime puts a microVM behind gw whose commands print "ok\n" and
+// exit 0.
+func NewMicroVMRuntime(t testing.TB, gw *Gateway) *MicroVMRuntime {
 	t.Helper()
-	rt := &MicroVMRuntime{events: Run([]byte("ok\n"), nil, 0), procs: map[string]chan process.Signal{},
+	rt := &MicroVMRuntime{gw: gw, events: Run([]byte("ok\n"), nil, 0), procs: map[string]chan process.Signal{},
 		ignore: map[process.Signal]bool{}, push: make(chan any, 16), done: make(chan struct{})}
-	envdPath, envd := processconnect.NewProcessHandler(fakeProcess{rt: rt})
-	mux := http.NewServeMux()
-	mux.Handle(envdPath, envd)
-	mux.HandleFunc("POST /v2/sandboxes/{id}/connect", rt.serveConnect)
-	mux.HandleFunc("POST /sandboxes/{id}/refreshes", rt.serveRefresh)
-	rt.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rt.mu.Lock()
-		rt.hosts = append(rt.hosts, r.Host)
-		if r.URL.Path == processconnect.ProcessStartProcedure {
-			rt.startTimeouts = append(rt.startTimeouts, r.Header.Get("Connect-Timeout-Ms"))
-		}
-		agent := rt.agent
-		rt.mu.Unlock()
-		if agent != nil && strings.HasPrefix(r.Host, fmt.Sprintf("%d-", envdPort)) {
-			agent(w, r)
-			return
-		}
-		mux.ServeHTTP(w, r)
-	}))
-	t.Cleanup(rt.Server.Close)
-	t.Cleanup(func() { close(rt.done) }) // runs first
+	_, envd := processconnect.NewProcessHandler(fakeProcess{rt: rt})
+	rt.envd = http.StripPrefix(gw.Scope()+microVMPath, envd)
+	gw.On("POST", MicroVMRefreshes, rt.serveRefresh)
+	gw.On("POST", MicroVMStart, rt.serveStart)
+	gw.On("POST", MicroVMSendSignal, rt.serveSignal)
+	t.Cleanup(func() { close(rt.done) }) // runs before the gateway's own
 	return rt
+}
+
+// BaseURL is the URL of the microVM's calls.
+func (rt *MicroVMRuntime) BaseURL() string {
+	return rt.gw.Server.URL + rt.gw.Scope() + microVMPath
+}
+
+// Client is the gateway's client; connecting for a start or a signal fails
+// once the runtime is [MicroVMRuntime.Unreachable].
+func (rt *MicroVMRuntime) Client() *http.Client {
+	return &http.Client{Transport: microVMRoute{rt: rt, next: rt.gw.Client().Transport}}
+}
+
+type microVMRoute struct {
+	rt   *MicroVMRuntime
+	next http.RoundTripper
+}
+
+func (m microVMRoute) RoundTrip(req *http.Request) (*http.Response, error) {
+	m.rt.mu.Lock()
+	unreachable := m.rt.unreachable
+	m.rt.mu.Unlock()
+	if unreachable && strings.Contains(req.URL.Path, "/process.Process/") {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("no route to host")}
+	}
+	return m.next.RoundTrip(req)
 }
 
 // Run is the events of a command that writes stdout and stderr and exits
@@ -147,13 +207,6 @@ func KeepAlive() *process.ProcessEvent {
 	return &process.ProcessEvent{Event: &process.ProcessEvent_Keepalive{Keepalive: &process.ProcessEvent_KeepAlive{}}}
 }
 
-// OnConnect makes h answer the connect calls.
-func (rt *MicroVMRuntime) OnConnect(h http.HandlerFunc) {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	rt.connect = h
-}
-
 // Stream makes the agent stream evs for every start, or fail it with err.
 func (rt *MicroVMRuntime) Stream(evs []*process.ProcessEvent, err error) {
 	rt.mu.Lock()
@@ -161,17 +214,16 @@ func (rt *MicroVMRuntime) Stream(evs []*process.ProcessEvent, err error) {
 	rt.events, rt.err = evs, err
 }
 
-// OnAgent makes h answer every request to the agent's host, in place of the
-// Process service: for what a real agent never sends, such as a proxy's plain
-// HTTP status or a connection cut before any answer.
-func (rt *MicroVMRuntime) OnAgent(h http.HandlerFunc) {
+// OnStart makes h answer the starts in place of the Process service: for a
+// refusal of the gateway, or a connection cut before any answer.
+func (rt *MicroVMRuntime) OnStart(h http.HandlerFunc) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	rt.agent = h
+	rt.onStart = h
 }
 
-// Unreachable makes connecting to the agent fail, as when its host does not
-// answer.
+// Unreachable makes connecting for a start or a signal fail, as when the
+// network goes away after the admission.
 func (rt *MicroVMRuntime) Unreachable() {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -194,29 +246,14 @@ func (rt *MicroVMRuntime) Starts() []*process.StartRequest {
 	return append([]*process.StartRequest(nil), rt.starts...)
 }
 
-// Hosts are the Host headers of every request, in order.
-func (rt *MicroVMRuntime) Hosts() []string {
+// OnAdmission makes h answer the refreshes that come before a start.
+func (rt *MicroVMRuntime) OnAdmission(h http.HandlerFunc) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	return append([]string(nil), rt.hosts...)
+	rt.admission = h
 }
 
-// Keys are the X-API-Key headers of the connect calls; Tokens the
-// X-Access-Token headers of the starts.
-func (rt *MicroVMRuntime) Keys() []string {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	return append([]string(nil), rt.keys...)
-}
-
-// Tokens are the X-Access-Token headers of the starts.
-func (rt *MicroVMRuntime) Tokens() []string {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	return append([]string(nil), rt.tokens...)
-}
-
-// OnRefresh makes h answer the refresh calls.
+// OnRefresh makes h answer the refreshes that come while a start is under way.
 func (rt *MicroVMRuntime) OnRefresh(h http.HandlerFunc) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -230,18 +267,18 @@ func (rt *MicroVMRuntime) UseClock(c *FakeClock) {
 	rt.clock = c
 }
 
-// Refreshes are the refresh calls, in order.
+// Admissions are the refreshes that came before a start, in order.
+func (rt *MicroVMRuntime) Admissions() []Refresh {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return append([]Refresh(nil), rt.admissions...)
+}
+
+// Refreshes are the refreshes that came while a start was under way, in order.
 func (rt *MicroVMRuntime) Refreshes() []Refresh {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	return append([]Refresh(nil), rt.refreshes...)
-}
-
-// ConnectBodies are the bodies of the connect calls, in order.
-func (rt *MicroVMRuntime) ConnectBodies() []string {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	return append([]string(nil), rt.connectBodies...)
 }
 
 // StartTimeouts are the Connect-Timeout-Ms headers of the starts ("" when absent).
@@ -268,11 +305,11 @@ func (rt *MicroVMRuntime) Ignore(sigs ...process.Signal) {
 	}
 }
 
-// FailSignals makes every SendSignal fail with err.
-func (rt *MicroVMRuntime) FailSignals(err error) {
+// FailSignals makes h answer every SendSignal: no signal reaches a command.
+func (rt *MicroVMRuntime) FailSignals(h http.HandlerFunc) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	rt.signalErr = err
+	rt.signalFailure = h
 }
 
 // OnSignal makes every SendSignal run f before it is handled, outside the
@@ -291,24 +328,24 @@ func (rt *MicroVMRuntime) Push(ev *process.ProcessEvent) {
 	}
 }
 
-// Break ends a held command's stream with err, as a paused microVM does.
+// Break ends a held command's stream with err, as a paused microVM does;
+// [http.ErrAbortHandler] cuts the connection instead.
 func (rt *MicroVMRuntime) Break(err error) { rt.push <- err }
 
 func (rt *MicroVMRuntime) serveRefresh(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Duration *int `json:"duration"`
-	}
 	b, _ := io.ReadAll(r.Body)
-	rec := Refresh{Duration: -1, Key: r.Header.Get("X-API-Key")}
-	if json.Unmarshal(b, &body) == nil && body.Duration != nil {
-		rec.Duration = *body.Duration
-	}
+	rec := Refresh{Body: string(b)}
 	rt.mu.Lock()
 	if rt.clock != nil {
 		rec.At = rt.clock.Now()
 	}
-	rt.refreshes = append(rt.refreshes, rec)
 	h := rt.refresh
+	if rt.live == 0 {
+		h = rt.admission
+		rt.admissions = append(rt.admissions, rec)
+	} else {
+		rt.refreshes = append(rt.refreshes, rec)
+	}
 	rt.mu.Unlock()
 	if h != nil {
 		h(w, r)
@@ -317,31 +354,45 @@ func (rt *MicroVMRuntime) serveRefresh(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (rt *MicroVMRuntime) serveConnect(w http.ResponseWriter, r *http.Request) {
-	b, _ := io.ReadAll(r.Body)
-	r.Body = io.NopCloser(bytes.NewReader(b))
+func (rt *MicroVMRuntime) serveStart(w http.ResponseWriter, r *http.Request) {
 	rt.mu.Lock()
-	rt.keys = append(rt.keys, r.Header.Get("X-API-Key"))
-	rt.connectBodies = append(rt.connectBodies, string(b))
-	h := rt.connect
+	rt.startTimeouts = append(rt.startTimeouts, r.Header.Get("Connect-Timeout-Ms"))
+	rt.live++
+	h := rt.onStart
 	rt.mu.Unlock()
+	defer func() {
+		rt.mu.Lock()
+		rt.live--
+		rt.mu.Unlock()
+	}()
 	if h != nil {
 		h(w, r)
 		return
 	}
-	if r.Header.Get("X-API-Key") != MicroVMAPIKey {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"code": 401, "message": "Invalid API key"})
-		return
+	rt.envd.ServeHTTP(w, r)
+}
+
+// serveSignal passes the agent's success on and rewrites its refusal as the
+// gateway does. The server's own deadline, from the client's timeout header,
+// can end a hook that blocks a moment before the client gives up: that is no
+// answer, so the client is waited for.
+func (rt *MicroVMRuntime) serveSignal(w http.ResponseWriter, r *http.Request) {
+	rec := httptest.NewRecorder()
+	rt.envd.ServeHTTP(rec, r)
+	rt.mu.Lock()
+	failure := rt.signalFailure
+	rt.mu.Unlock()
+	switch {
+	case rec.Code == http.StatusGatewayTimeout:
+		<-r.Context().Done()
+	case failure != nil:
+		failure(w, r)
+	case rec.Code != http.StatusOK:
+		ProxyFailure(rec.Code)(w, r)
+	default:
+		maps.Copy(w.Header(), rec.Header())
+		_, _ = w.Write(rec.Body.Bytes())
 	}
-	if r.PathValue("id") != MicroVMID {
-		writeJSON(w, http.StatusNotFound, map[string]any{"code": 404, "message": "microVM \"" + r.PathValue("id") + "\" doesn't exist"})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		// The runtime's api.Sandbox keys: the runtime still says sandboxID.
-		"sandboxID": MicroVMID, "templateID": "base", "clientID": "00000000", "envdVersion": "0.2.0",
-		"envdAccessToken": MicroVMAccessToken, "domain": MicroVMDomain,
-	})
 }
 
 type fakeProcess struct {
@@ -352,7 +403,6 @@ type fakeProcess struct {
 func (f fakeProcess) Start(ctx context.Context, req *connect.Request[process.StartRequest], s *connect.ServerStream[process.StartResponse]) error {
 	f.rt.mu.Lock()
 	f.rt.starts = append(f.rt.starts, req.Msg)
-	f.rt.tokens = append(f.rt.tokens, req.Header().Get("X-Access-Token"))
 	evs, err, started := f.rt.events, f.rt.err, f.rt.started
 	sigs := make(chan process.Signal, 2)
 	tag := req.Msg.GetTag()
@@ -365,9 +415,6 @@ func (f fakeProcess) Start(ctx context.Context, req *connect.Request[process.Sta
 		delete(f.rt.procs, tag)
 		f.rt.mu.Unlock()
 	}()
-	if req.Header().Get("X-Access-Token") != MicroVMAccessToken {
-		return connect.NewError(connect.CodeUnauthenticated, nil)
-	}
 	for _, ev := range evs {
 		if err := s.Send(&process.StartResponse{Event: ev}); err != nil {
 			return err
@@ -398,6 +445,9 @@ func (f fakeProcess) hold(ctx context.Context, s *connect.ServerStream[process.S
 				End: &process.ProcessEvent_EndEvent{ExitCode: -1, Exited: false, Status: status}}}})
 		case p := <-f.rt.push:
 			if err, ok := p.(error); ok {
+				if errors.Is(err, http.ErrAbortHandler) {
+					panic(http.ErrAbortHandler)
+				}
 				return err
 			}
 			if err := s.Send(&process.StartResponse{Event: p.(*process.ProcessEvent)}); err != nil {
@@ -422,13 +472,12 @@ func (f fakeProcess) SendSignal(ctx context.Context, req *connect.Request[proces
 	defer f.rt.mu.Unlock()
 	f.rt.signals = append(f.rt.signals, SignalRecord{Tag: tag, Signal: sig})
 	if err := ctx.Err(); err != nil {
-		// A hook that waited for the call to end gave no answer: the
-		// server's own deadline, from the client's timeout header, can end
-		// it a moment before the client gives up, and must not answer then.
+		// A hook that waited for the call to end gave no answer; serveSignal
+		// waits for the client then.
 		return nil, connect.NewError(connect.CodeDeadlineExceeded, err)
 	}
-	if f.rt.signalErr != nil {
-		return nil, f.rt.signalErr
+	if f.rt.signalFailure != nil {
+		return nil, connect.NewError(connect.CodeInternal, errors.New("the gateway answers"))
 	}
 	ch, ok := f.rt.procs[tag]
 	if !ok {
@@ -441,35 +490,4 @@ func (f fakeProcess) SendSignal(ctx context.Context, req *connect.Request[proces
 		}
 	}
 	return connect.NewResponse(&process.SendSignalResponse{}), nil
-}
-
-// Client returns an HTTP client that sends requests for the runtime's
-// domain to the runtime, keeping their Host, and every other request to gw.
-func (rt *MicroVMRuntime) Client(gw *Gateway) *http.Client {
-	return &http.Client{Transport: microVMRoute{rt: rt, gw: gw.Client().Transport}}
-}
-
-type microVMRoute struct {
-	rt *MicroVMRuntime
-	gw http.RoundTripper
-}
-
-func (s microVMRoute) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !strings.HasSuffix(req.URL.Hostname(), "."+MicroVMDomain) {
-		return s.gw.RoundTrip(req)
-	}
-	s.rt.mu.Lock()
-	unreachable := s.rt.unreachable
-	s.rt.mu.Unlock()
-	if unreachable && !strings.HasPrefix(req.URL.Hostname(), "api.") {
-		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("no route to host")}
-	}
-	u, err := url.Parse(s.rt.Server.URL)
-	if err != nil {
-		return nil, err
-	}
-	out := req.Clone(req.Context())
-	out.Host = req.URL.Host
-	out.URL.Scheme, out.URL.Host = u.Scheme, u.Host
-	return s.rt.Server.Client().Transport.RoundTrip(out)
 }

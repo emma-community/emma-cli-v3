@@ -1,34 +1,33 @@
 package microvm
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"sync"
 	"time"
+
+	emma "github.com/emma-community/emma-go-sdk-v3"
 )
 
-// The bounds of a lease the CLI asks for: the runtime's default when the
-// instance has none, and the range the runtime accepts.
+// The lease a refresh grants: the runtime's default when the instance has
+// none, and at most what the runtime accepts.
 const (
 	defaultLease = 300 * time.Second
-	minLease     = 15 * time.Second
 	maxLease     = time.Hour
 )
 
-// leaseDuration is the lifetime a connect and a refresh ask for.
+// minRetry keeps a short lease from giving a refresh up before it can be
+// answered.
+const minRetry = 1875 * time.Millisecond
+
+// leaseDuration is the lifetime a refresh grants for an instance's lease.
 func leaseDuration(l time.Duration) time.Duration {
 	switch {
 	case l <= 0:
 		return defaultLease
-	case l < minLease:
-		return minLease
 	case l > maxLease:
 		return maxLease
 	}
@@ -41,15 +40,19 @@ func silenceAfter(cadence time.Duration) time.Duration {
 	return 3 * max(cadence, 90*time.Second)
 }
 
-// notRunningLimit is how many refreshes in a row that say the microVM is not
-// running (404, 409) end the wait for the command.
-const notRunningLimit = 2
+// refusalLimit is how many refreshes in a row that say the microVM is gone or
+// not running can end the wait for the command.
+const refusalLimit = 2
+
+// reasonNotRunnable is the reason of a refusal because the microVM is not
+// powered on, paused, at its maximum run time or being changed.
+const reasonNotRunnable = "ERR_TARGET_NOT_RUNNABLE"
 
 // refreshRetry is how soon a failed refresh is tried again, and how long one
-// may go unanswered: an eighth of the lease, at most 15 s. A lease is at
-// least 15 s, so this is at least 1.875 s.
+// may go unanswered: an eighth of the lease, at least minRetry and at most
+// 15 s.
 func refreshRetry(lease time.Duration) time.Duration {
-	return min(lease/8, 15*time.Second)
+	return max(min(lease/8, 15*time.Second), minRetry)
 }
 
 // leaseKeeper extends the microVM's lifetime every half lease while a
@@ -58,18 +61,18 @@ func refreshRetry(lease time.Duration) time.Duration {
 // flight at a time: the next is due a half lease after it was sent. One that
 // failed, or did not answer within the retry interval, is tried again a retry
 // interval after it was sent while the lifetime the last granted extension
-// gave lasts, so that one failure does not let it run out.
+// gave lasts, so that one failure does not let it run out, unless the
+// lifetime is only a few seconds.
 type leaseKeeper struct {
 	c       *Client
-	id      string
 	lease   time.Duration
 	cadence time.Duration
 	retry   time.Duration
 
 	// sent is when the refresh in flight, or the last one, was sent; before
-	// the first, when the connect was.
+	// the first, when the admission was.
 	sent time.Time
-	// expires is when the lifetime the last granted extension (the connect,
+	// expires is when the lifetime the last granted extension (the admission,
 	// then a refresh) gave runs out.
 	expires time.Time
 	// tick fires when the next refresh is due or, while one is in flight,
@@ -82,21 +85,23 @@ type leaseKeeper struct {
 	paused    bool
 
 	// failure is the last refused extension; nil after one is granted.
-	failure    error
-	notRunning int
-	warned     map[string]bool
-	warn       func(msg string)
+	failure error
+	// gone counts the refreshes in a row that said the microVM is gone (404);
+	// refusals those that said it is gone or not running.
+	gone, refusals int
+	warned         map[string]bool
+	warn           func(msg string)
 }
 
-// newLeaseKeeper keeps the lease of microVM id, which the connect sent at
-// connected extended to lease. A refused extension goes to warn.
-func newLeaseKeeper(c *Client, warn func(msg string), id string, lease time.Duration, connected time.Time) *leaseKeeper {
+// newLeaseKeeper keeps the lease of the microVM, which the admission sent at
+// admitted extended by lease. A refused extension goes to warn.
+func newLeaseKeeper(c *Client, warn func(msg string), lease time.Duration, admitted time.Time) *leaseKeeper {
 	d := leaseDuration(lease)
-	return &leaseKeeper{c: c, id: id, lease: d, cadence: d / 2, retry: refreshRetry(d), sent: connected, expires: connected.Add(d),
+	return &leaseKeeper{c: c, lease: d, cadence: d / 2, retry: refreshRetry(d), sent: admitted, expires: admitted.Add(d),
 		results: make(chan error, 1), warned: map[string]bool{}, warn: warn}
 }
 
-// arm schedules the first refresh: a half lease after the connect, at once
+// arm schedules the first refresh: a half lease after the admission, at once
 // when that has passed.
 func (k *leaseKeeper) arm() { k.schedule(k.cadence) }
 
@@ -139,7 +144,7 @@ func (k *leaseKeeper) refresh() {
 	k.wg.Add(1)
 	go func() {
 		defer k.wg.Done()
-		k.results <- k.c.refresh(ctx, k.id, k.lease)
+		k.results <- k.c.refresh(ctx)
 	}()
 }
 
@@ -166,39 +171,50 @@ func (k *leaseKeeper) answered(err error) error {
 	} else if k.c.clock().Now().Before(k.expires) {
 		interval = k.retry
 	}
-	k.schedule(interval)
 	if err == nil {
-		k.failure, k.notRunning = nil, 0
+		k.failure, k.gone, k.refusals = nil, 0, 0
+		k.schedule(interval)
 		return nil
 	}
 	k.failure = fmt.Errorf("the runtime refused to extend the microVM lifetime: %w", err)
-	var apiErr *APIError
-	cause := "network"
+	var apiErr *emma.APIError
+	cause, gone, notRunnable := "network", false, false
 	if errors.As(err, &apiErr) {
 		cause = strconv.Itoa(apiErr.StatusCode)
+		gone = apiErr.StatusCode == http.StatusNotFound
+		notRunnable = apiErr.Reason() == reasonNotRunnable
 	} else if errors.As(err, new(*noAnswerError)) {
 		cause = "no answer"
 	}
-	if k.notRunningVM() {
-		k.notRunning++
-	} else {
-		k.notRunning = 0
-	}
+	k.gone = inARow(k.gone, gone)
+	k.refusals = inARow(k.refusals, gone || notRunnable)
 	if !k.warned[cause] {
 		k.warned[cause] = true
 		k.warn(k.failure.Error() + "; the command keeps running until the runtime pauses the VM")
 	}
-	if k.notRunning >= notRunningLimit {
-		return &StreamError{Err: fmt.Errorf("the runtime answered %d refreshes in a row that the microVM is not running", k.notRunning), Lease: k.failure}
+	if k.notRunning() {
+		return &StreamError{Err: fmt.Errorf("the runtime answered %d refreshes in a row that the microVM is not running", k.refusals), Lease: k.failure}
 	}
+	// Armed last: the end above is decided at the time of this answer.
+	k.schedule(interval)
 	return nil
 }
 
-// notRunningVM reports whether the last refresh said the microVM is not
-// running: paused (409) or gone (404).
-func (k *leaseKeeper) notRunningVM() bool {
-	var apiErr *APIError
-	return errors.As(k.failure, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusConflict)
+// inARow is the count of refusals in a row after one more answer.
+func inARow(n int, refused bool) int {
+	if refused {
+		return n + 1
+	}
+	return 0
+}
+
+// notRunning reports whether the last refreshes show that the microVM does not
+// run the command: it is gone, or it was refused as not running and the
+// lifetime it was last granted is over. Until then such a refusal can also
+// mean that it is at its maximum run time or being changed, and that the
+// command runs on.
+func (k *leaseKeeper) notRunning() bool {
+	return k.gone >= refusalLimit || k.refusals >= refusalLimit && !k.c.clock().Now().Before(k.expires)
 }
 
 // pause schedules no more refreshes; one in flight still answers, and is
@@ -223,41 +239,6 @@ func (k *leaseKeeper) stop() {
 type noAnswerError struct{ after time.Duration }
 
 func (e *noAnswerError) Error() string { return "no answer within " + e.after.String() }
-
-// refresh asks the runtime to keep the microVM running for d from now.
-func (c *Client) refresh(ctx context.Context, id string, d time.Duration) error {
-	body, err := json.Marshal(map[string]int{"duration": int(d / time.Second)})
-	if err != nil {
-		return err
-	}
-	u := "https://api." + c.Domain + "/sandboxes/" + url.PathEscape(id) + "/refreshes"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-API-Key", c.APIKey)
-	resp, err := c.http().Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	return apiAnswer(resp)
-}
-
-// apiAnswer is nil for a success, an [APIError] with the runtime's message
-// otherwise.
-func apiAnswer(resp *http.Response) error {
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return nil
-	}
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-	var e struct {
-		Message string `json:"message"`
-	}
-	_ = json.Unmarshal(b, &e)
-	return &APIError{StatusCode: resp.StatusCode, Message: e.Message}
-}
 
 func (c *Client) clock() Clock {
 	if c.Clock == nil {
