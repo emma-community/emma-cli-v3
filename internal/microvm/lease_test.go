@@ -11,14 +11,14 @@ import (
 	"time"
 )
 
-// The lease is the instance's timeoutSeconds, 300 s by default, kept between
-// 15 s and an hour.
+// The lease is the instance's timeoutSeconds, 300 s by default and at most an
+// hour. A refresh grants no more than that, so a shorter one is not raised.
 func TestLease_Durations(t *testing.T) {
 	for in, want := range map[time.Duration]time.Duration{
 		0:                300 * time.Second,
 		-time.Second:     300 * time.Second,
-		10 * time.Second: 15 * time.Second,
-		15 * time.Second: 15 * time.Second,
+		time.Second:      time.Second,
+		10 * time.Second: 10 * time.Second,
 		2 * time.Minute:  2 * time.Minute,
 		time.Hour:        time.Hour,
 		2 * time.Hour:    time.Hour,
@@ -29,9 +29,11 @@ func TestLease_Durations(t *testing.T) {
 	}
 }
 
-// A failed refresh is retried an eighth of the lease later, at most 15 s.
+// A failed refresh is retried an eighth of the lease later, at most 15 s and
+// at least 1.875 s, so that a short lease does not give a refresh up at once.
 func TestLease_RefreshRetry(t *testing.T) {
 	for in, want := range map[time.Duration]time.Duration{
+		time.Second:       1875 * time.Millisecond,
 		15 * time.Second:  1875 * time.Millisecond,
 		60 * time.Second:  7500 * time.Millisecond,
 		120 * time.Second: 15 * time.Second,
@@ -168,6 +170,11 @@ func TestLease_NotRunningInARow(t *testing.T) {
 		for n, a := range tc.answers {
 			k.refresh()
 			err := k.answered(<-k.results)
+			// The end is decided before the next refresh is armed, and the
+			// last answer arms none.
+			if err != nil && k.tick != nil {
+				t.Errorf("%s: answer %d: a refresh is armed after the end", tc.name, n)
+			}
 			stop(k.tick)
 			var se *StreamError
 			if want := tc.ends && n == len(tc.answers)-1; want != (err != nil) || want != k.notRunning() ||

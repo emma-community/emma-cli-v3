@@ -12,21 +12,22 @@ import (
 	emma "github.com/emma-community/emma-go-sdk-v3"
 )
 
-// The bounds of the lease a refresh grants: the runtime's default when the
-// instance has none, and the range the runtime accepts.
+// The lease a refresh grants: the runtime's default when the instance has
+// none, and at most what the runtime accepts.
 const (
 	defaultLease = 300 * time.Second
-	minLease     = 15 * time.Second
 	maxLease     = time.Hour
 )
+
+// minRetry keeps a short lease from giving a refresh up before it can be
+// answered.
+const minRetry = 1875 * time.Millisecond
 
 // leaseDuration is the lifetime a refresh grants for an instance's lease.
 func leaseDuration(l time.Duration) time.Duration {
 	switch {
 	case l <= 0:
 		return defaultLease
-	case l < minLease:
-		return minLease
 	case l > maxLease:
 		return maxLease
 	}
@@ -48,10 +49,10 @@ const refusalLimit = 2
 const reasonNotRunnable = "ERR_TARGET_NOT_RUNNABLE"
 
 // refreshRetry is how soon a failed refresh is tried again, and how long one
-// may go unanswered: an eighth of the lease, at most 15 s. A lease is at
-// least 15 s, so this is at least 1.875 s.
+// may go unanswered: an eighth of the lease, at least minRetry and at most
+// 15 s.
 func refreshRetry(lease time.Duration) time.Duration {
-	return min(lease/8, 15*time.Second)
+	return max(min(lease/8, 15*time.Second), minRetry)
 }
 
 // leaseKeeper extends the microVM's lifetime every half lease while a
@@ -169,9 +170,9 @@ func (k *leaseKeeper) answered(err error) error {
 	} else if k.c.clock().Now().Before(k.expires) {
 		interval = k.retry
 	}
-	k.schedule(interval)
 	if err == nil {
 		k.failure, k.gone, k.refusals = nil, 0, 0
+		k.schedule(interval)
 		return nil
 	}
 	k.failure = fmt.Errorf("the runtime refused to extend the microVM lifetime: %w", err)
@@ -193,6 +194,8 @@ func (k *leaseKeeper) answered(err error) error {
 	if k.notRunning() {
 		return &StreamError{Err: fmt.Errorf("the runtime answered %d refreshes in a row that the microVM is not running", k.refusals), Lease: k.failure}
 	}
+	// Armed last: the end above is decided at the time of this answer.
+	k.schedule(interval)
 	return nil
 }
 

@@ -41,8 +41,8 @@ type Client struct {
 	Warn func(msg string)
 }
 
-// StreamError is a failure after the command was started: it may have run,
-// in part or to the end. Lease, when set, is the last refused extension of
+// StreamError is a failure after the command was sent: it may have run, in
+// part or to the end. Lease, when set, is the last refused extension of
 // the microVM's lifetime: the runtime may have paused the microVM.
 type StreamError struct {
 	Err   error
@@ -67,7 +67,7 @@ func (e *NotStartedError) Unwrap() error { return e.Err }
 
 // Error returns the cause's message.
 func (e *StreamError) Error() string {
-	return "the command was started, its outcome is unknown: " + e.Err.Error()
+	return "the command was sent, its outcome is unknown: " + e.Err.Error()
 }
 
 // Unwrap returns the cause.
