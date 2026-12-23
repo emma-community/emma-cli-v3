@@ -15,7 +15,7 @@ Rules for scripts and AI agents that run the `emma` CLI.
   | 3 | ORDER_FAILED | the order failed (`code` `ORDER_FAILED`: read `details.statusReason`), or a day-2 order completed but the instance is not in its target state (`INSTANCE_NOT_IN_TARGET_STATE`: read `details.state`); nothing to retry blindly |
   | 4 | TIMEOUT | an order was placed and is not finished: still running at `--timeout`, interrupted by Ctrl-C or SIGTERM while waiting, or stuck in `accept_failed` for more than 3 minutes (`ORDER_ACCEPT_STALLED`; `details.orderId`, `details.status`): `emma order wait ID` again, or `emma order get ID` later; never re-order. `emma microvm exec --timeout`: the command ran past it and was terminated (`details.killed`, `details.status`); child processes may still run |
   | 5 | OUTCOME_UNKNOWN | outcome unknown, or no usable answer: see "Exit 5" below before acting again |
-  | 6 | AUTH | credentials or permission: stop and tell the user; retrying will not help |
+  | 6 | AUTH | credentials or permission, or the project read answered 404 or gave no usable project group: stop and tell the user; retrying will not help |
   | 7 | COMMAND_FAILED | `emma microvm exec`: the command ran in the microVM and exited non-zero (`details.exitCode`); the CLI and the microVM are fine |
   | 130 | INTERRUPTED | interrupted by SIGINT before anything was written (`INTERRUPTED`, "nothing was ordered"): nothing to clean up; run it again if still wanted. `emma microvm exec` (`details.killed`): the command was terminated in the microVM; check its effect before running it again. A second Ctrl-C or SIGTERM while it is being terminated ends the CLI at once, with no document and no `details.killed`: the command may still run |
   | 143 | INTERRUPTED | the same for SIGTERM |

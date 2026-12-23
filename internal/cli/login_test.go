@@ -278,3 +278,60 @@ func TestLogin_Again(t *testing.T) {
 		t.Errorf("project reads %d, want one per login", n)
 	}
 }
+
+// TestLogin_WarnsOfAnotherEnvGroup: later commands let the variable win over
+// the group login read, so login says when the two differ.
+func TestLogin_WarnsOfAnotherEnvGroup(t *testing.T) {
+	// Letters, so that the group has another case.
+	group := uuid.MustParse("abcdefab-cdef-4abc-8def-abcdefabcdef")
+	right, other := group.String(), uuid.NewString()
+	for name, c := range map[string]struct {
+		env, flag string
+		warns     bool
+	}{
+		"unset":                     {},
+		"the same":                  {env: right},
+		"the same in another case":  {env: strings.ToUpper(right)},
+		"another":                   {env: other, warns: true},
+		"another, with the flag":    {env: other, flag: right, warns: true},
+		"not a UUID, with the flag": {env: "nope", flag: right, warns: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gw := testutil.NewGateway(t)
+			gw.ProjectGroupID = group
+			h := newHarness(t)
+			h.pinGroupEnv(t, c.env)
+			args := loginArgs("--api-url", gw.URL(), "-o", "json")
+			if c.flag != "" {
+				args = append(args, "--project-group", c.flag)
+			}
+
+			r := h.run(args...)
+			if r.code != 0 {
+				t.Fatalf("%d %s", r.code, r.err)
+			}
+			if m := decode(t, r.out); m["projectGroupId"] != right {
+				t.Errorf("stdout %s", r.out)
+			}
+			if ctx := h.config().Context("default"); ctx.ProjectGroup != c.flag {
+				t.Errorf("saved %+v, want group %q", ctx, c.flag)
+			}
+			var warnings []string
+			for _, line := range strings.Split(r.err, "\n") {
+				if strings.HasPrefix(line, "Warning:") {
+					warnings = append(warnings, line)
+				}
+			}
+			if !c.warns {
+				if len(warnings) != 0 {
+					t.Errorf("warnings %q", warnings)
+				}
+				return
+			}
+			if len(warnings) != 1 || !strings.Contains(warnings[0], emma.EnvProjectGroupID) ||
+				!strings.Contains(warnings[0], c.env) || !strings.Contains(warnings[0], right) {
+				t.Errorf("warnings %q, stderr %s", warnings, r.err)
+			}
+		})
+	}
+}

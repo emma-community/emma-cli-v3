@@ -125,6 +125,13 @@ func (a *App) login(cmd *cobra.Command, f loginFlags) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(a.IO.Err, "Logged in; context %q saved to %s and made current.\n", name, path)
+	// Later commands let the variable win over the group just read.
+	if v := a.Getenv(emma.EnvProjectGroupID); v != "" {
+		if g, err := uuid.Parse(v); err != nil || g != scope.ProjectGroupID {
+			_, _ = fmt.Fprintf(a.IO.Err, "Warning: later commands use %s=%q, not the group %s this login read\n",
+				emma.EnvProjectGroupID, v, scope.ProjectGroupID)
+		}
+	}
 	return a.render(identityOf(name, c.BaseURL(), scope).view())
 }
 
