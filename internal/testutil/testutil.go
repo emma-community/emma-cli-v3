@@ -1,5 +1,5 @@
 // Package testutil fakes the emma customer gateway the CLI talks to: token
-// issue, the project lookup, and the /v2 commerce routes (products,
+// issue, the project read, and the /v2 commerce routes (products,
 // placement, plans, orders) answered with fixtures recorded on dev and
 // scrubbed (testdata/, from the SDK's testdata/dev).
 package testutil
@@ -44,8 +44,8 @@ var (
 )
 
 // Gateway is a fake customer gateway at URL()+"/v1/…": it issues tokens for
-// [ClientID]/[ClientSecret], serves the app's project in GET
-// /v2/companies/{company}/projects/{project} and lists it in GET /v1/projects.
+// [ClientID]/[ClientSecret] and serves the app's project in GET
+// /v2/companies/{company}/projects/{project}.
 // [Gateway.On] answers any other route; [Gateway.Commerce] installs the
 // happy path of the /v2 routes the CLI's product, plan and apply commands
 // call.
@@ -58,12 +58,12 @@ type Gateway struct {
 	mu sync.Mutex
 	// Token, when set, is issued instead of a JWT with the scope claims.
 	token string
-	// projectsStatus, when not 0, is the status both project reads answer.
-	projectsStatus int
-	userAgents     []string
-	projectCalls   int
-	routes         map[string]http.HandlerFunc
-	requests       []Request
+	// projectStatus, when not 0, is the status the project read answers.
+	projectStatus int
+	userAgents    []string
+	projectCalls  int
+	routes        map[string]http.HandlerFunc
+	requests      []Request
 }
 
 // Request is one request the gateway saw on a route installed with On.
@@ -81,7 +81,6 @@ func NewGateway(t testing.TB) *Gateway {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /external/v1/issue-token", g.issue)
-	mux.HandleFunc("GET /external/v1/projects", g.projects)
 	mux.HandleFunc("GET /external/v2/companies/{company}/projects/{project}", g.readProject)
 	g.Server = httptest.NewServer(g.record(mux))
 	t.Cleanup(g.Server.Close)
@@ -98,11 +97,11 @@ func (g *Gateway) IssueToken(token string) {
 	g.token = token
 }
 
-// FailProjects makes both project reads answer status with an error envelope.
+// FailProjects makes the project read answer status with an error envelope.
 func (g *Gateway) FailProjects(status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.projectsStatus = status
+	g.projectStatus = status
 }
 
 // UserAgents returns the User-Agent of every request so far.
@@ -112,7 +111,8 @@ func (g *Gateway) UserAgents() []string {
 	return append([]string(nil), g.userAgents...)
 }
 
-// ProjectCalls is the number of project reads and listings so far.
+// ProjectCalls is the number of project reads so far, those [Gateway.On]
+// answers not included.
 func (g *Gateway) ProjectCalls() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -604,50 +604,25 @@ func (g *Gateway) issue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"accessToken": token, "refreshToken": "refresh", "expiresIn": 300})
 }
 
-// refused counts a project call and answers it when the caller has no token or
-// the calls are set to fail.
-func (g *Gateway) refused(w http.ResponseWriter, r *http.Request) bool {
+// readProject serves the app's own project; any other company or project is
+// refused.
+func (g *Gateway) readProject(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	g.projectCalls++
-	status := g.projectsStatus
+	status := g.projectStatus
 	g.mu.Unlock()
-	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+	switch {
+	case !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer "):
 		writeJSON(w, http.StatusUnauthorized, envelope("UNAUTHORIZED", "no token"))
-		return true
-	}
-	if status != 0 {
+	case status != 0:
 		writeJSON(w, status, map[string]any{"code": "FAILED", "message": "projects failed", "details": map[string]any{"reason": "TEST"}})
-		return true
-	}
-	return false
-}
-
-// readProject serves the app's own project; any other company or project is
-// refused, as the gateway refuses it.
-func (g *Gateway) readProject(w http.ResponseWriter, r *http.Request) {
-	if g.refused(w, r) {
-		return
-	}
-	if r.PathValue("company") != g.CompanyID.String() || r.PathValue("project") != g.ProjectID.String() {
+	case r.PathValue("company") != g.CompanyID.String() || r.PathValue("project") != g.ProjectID.String():
 		writeJSON(w, http.StatusForbidden, envelope("FORBIDDEN", "not the app's project"))
-		return
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id": g.ProjectID, "companyId": g.CompanyID, "projectGroupId": g.ProjectGroupID, "name": "fake project",
+		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id": g.ProjectID, "companyId": g.CompanyID, "projectGroupId": g.ProjectGroupID, "name": "fake project",
-	})
-}
-
-func (g *Gateway) projects(w http.ResponseWriter, r *http.Request) {
-	if g.refused(w, r) {
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"content": []map[string]any{
-			{"globalId": uuid.New().String(), "projectGroupId": uuid.New().String()},
-			{"globalId": g.ProjectID.String(), "projectGroupId": g.ProjectGroupID.String()},
-		},
-		"last": true,
-	})
 }
 
 // Client returns an HTTP client that sends every request to the gateway,

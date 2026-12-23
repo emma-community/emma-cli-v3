@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	emma "github.com/emma-community/emma-go-sdk-v3"
 
@@ -91,5 +94,187 @@ func TestLogin_RefusedKeySavesNothing(t *testing.T) {
 			}
 			h.assertNothingSaved(r, before)
 		})
+	}
+}
+
+// TestLogin_FailedReadSavesNothing: whatever goes wrong with the read, the
+// saved context stays as it was, its group included.
+func TestLogin_FailedReadSavesNothing(t *testing.T) {
+	refusal := `{"code":"REFUSED","message":"no"}`
+	for name, c := range map[string]struct {
+		answer http.HandlerFunc
+		want   int
+	}{
+		"401":             {testutil.Reply(401, refusal), exitcode.Auth},
+		"404":             {testutil.Reply(404, refusal), exitcode.Auth},
+		"400":             {testutil.Reply(400, refusal), exitcode.APIRefusal},
+		"500":             {testutil.Reply(500, refusal), exitcode.Unknown},
+		"502":             {testutil.Reply(502, "<html>bad gateway</html>"), exitcode.Unknown},
+		"no group":        {testutil.Reply(200, `{"id":"`+testutil.ProjectID.String()+`"}`), exitcode.Auth},
+		"null group":      {testutil.Reply(200, `{"projectGroupId":null}`), exitcode.Auth},
+		"malformed group": {testutil.Reply(200, `{"projectGroupId":"7"}`), exitcode.Auth},
+		"empty body":      {testutil.Reply(200, ""), exitcode.Unknown},
+		"partial body":    {testutil.Reply(200, `{"projectGroupId":"`), exitcode.Unknown},
+		"dropped":         {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, exitcode.Unknown},
+		"timeout":         {func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, exitcode.Unknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gw := testutil.NewGateway(t)
+			path := "/v2/companies/" + gw.CompanyID.String() + "/projects/" + gw.ProjectID.String()
+			gw.On("GET", path, c.answer)
+			h := newHarness(t)
+			h.http = &http.Client{Timeout: 2 * time.Second}
+			before := h.seedConfig(gw.URL(), uuid.NewString())
+
+			r := h.run(loginArgs()...)
+			if r.code != c.want || !strings.Contains(r.err, "login failed, nothing saved") {
+				t.Errorf("exit %d, want %d: %s", r.code, c.want, r.err)
+			}
+			if len(gw.Requests("GET", path)) == 0 {
+				t.Error("the project was not read")
+			}
+			h.assertNothingSaved(r, before)
+		})
+	}
+}
+
+func TestLogin_MalformedEnvGroupSavesNothing(t *testing.T) {
+	gw := testutil.NewGateway(t)
+	h := newHarness(t)
+	h.pinGroupEnv(t, "nope")
+	before := h.seedConfig(gw.URL(), "")
+	r := h.run(loginArgs()...)
+	if r.code != exitcode.Usage || !strings.Contains(r.err, emma.EnvProjectGroupID) || !strings.Contains(r.err, "login failed, nothing saved") {
+		t.Errorf("%d %s", r.code, r.err)
+	}
+	h.assertNothingSaved(r, before)
+}
+
+// TestLogin_ReadsTheGroupWhateverPinsIt: the group read wins over every pin,
+// and only the flag saves a group.
+func TestLogin_ReadsTheGroupWhateverPinsIt(t *testing.T) {
+	right, stale := testutil.ProjectGroupID.String(), uuid.NewString()
+	for name, c := range map[string]struct {
+		flag, env, saved, want string
+	}{
+		"flag":                       {flag: right, want: right},
+		"flag, another in the env":   {flag: right, env: stale, want: right},
+		"env":                        {env: stale},
+		"saved context":              {saved: stale},
+		"saved context, not a UUID":  {saved: "nope"},
+		"flag over another in saved": {flag: right, saved: stale, want: right},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gw := testutil.NewGateway(t)
+			h := newHarness(t)
+			h.seedConfig(gw.URL(), c.saved)
+			args := loginArgs("-o", "json")
+			if c.flag != "" {
+				args = append(args, "--project-group", c.flag)
+			}
+			if c.env != "" {
+				h.pinGroupEnv(t, c.env)
+			}
+
+			r := h.run(args...)
+			if r.code != 0 {
+				t.Fatalf("%d %s", r.code, r.err)
+			}
+			if m := decode(t, r.out); m["projectGroupId"] != right {
+				t.Errorf("group %v, want the one read %s", m["projectGroupId"], right)
+			}
+			if n := gw.ProjectCalls(); n != 1 {
+				t.Errorf("project reads %d, want 1", n)
+			}
+			ctx := h.config().Context("dev")
+			if ctx.ProjectGroup != c.want || ctx.ClientSecret != testutil.ClientSecret {
+				t.Errorf("saved %+v, want group %q", ctx, c.want)
+			}
+		})
+	}
+}
+
+// TestLogin_WrongProjectGroup: the flag is checked against the group read, not
+// against another pin that happens to be right.
+func TestLogin_WrongProjectGroup(t *testing.T) {
+	right, wrong := testutil.ProjectGroupID.String(), uuid.NewString()
+	for name, c := range map[string]struct{ env, saved string }{
+		"alone":            {},
+		"env is right":     {env: right},
+		"context is right": {saved: right},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gw := testutil.NewGateway(t)
+			h := newHarness(t)
+			if c.env != "" {
+				h.pinGroupEnv(t, c.env)
+			}
+			before := h.seedConfig(gw.URL(), c.saved)
+
+			r := h.run(loginArgs("--project-group", wrong, "-o", "json")...)
+			if r.code != exitcode.Usage {
+				t.Fatalf("exit %d, want %d: %s", r.code, exitcode.Usage, r.err)
+			}
+			m := decode(t, r.err)
+			msg, _ := m["error"].(string)
+			if m["code"] != "USAGE" || !strings.Contains(msg, "login failed, nothing saved") ||
+				!strings.Contains(msg, wrong) || !strings.Contains(msg, right) {
+				t.Errorf("error %v", m)
+			}
+			h.assertNothingSaved(r, before)
+		})
+	}
+}
+
+func TestLogin_ProjectGroupInAnotherCase(t *testing.T) {
+	gw := testutil.NewGateway(t)
+	// The default fake group is all digits, which has no other case.
+	gw.ProjectGroupID = uuid.MustParse("abcdefab-cdef-4abc-8def-abcdefabcdef")
+	upper := strings.ToUpper(gw.ProjectGroupID.String())
+	h := newHarness(t)
+	r := h.run(loginArgs("--api-url", gw.URL(), "--project-group", upper)...)
+	if r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.err)
+	}
+	if ctx := h.config().Context("default"); ctx.ProjectGroup != upper {
+		t.Errorf("saved %+v", ctx)
+	}
+}
+
+// TestLogin_Again: a second login reads the project again and overwrites the
+// same context; later commands use a saved group without reading it.
+func TestLogin_Again(t *testing.T) {
+	gw := testutil.NewGateway(t)
+	h := newHarness(t)
+	first := gw.ProjectGroupID.String()
+	login := loginArgs("--api-url", gw.URL())
+	if r := h.run(append(login, "--project-group", first)...); r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.err)
+	}
+	if r := h.run("whoami"); r.code != 0 || gw.ProjectCalls() != 1 {
+		t.Errorf("whoami: %d, project reads %d, want 1: %s", r.code, gw.ProjectCalls(), r.err)
+	}
+
+	// The project moves to another group.
+	gw.ProjectGroupID = uuid.New()
+	before, err := os.ReadFile(h.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := h.run(append(login, "--project-group", first)...)
+	if r.code != exitcode.Usage {
+		t.Errorf("the old group: %d %s", r.code, r.err)
+	}
+	h.assertNothingSaved(r, string(before))
+
+	r = h.run(append(login, "-o", "json")...)
+	if m := decode(t, r.out); r.code != 0 || m["projectGroupId"] != gw.ProjectGroupID.String() {
+		t.Fatalf("%d %s %s", r.code, r.out, r.err)
+	}
+	if cfg := h.config(); len(cfg.Contexts) != 1 || cfg.Contexts[0].ProjectGroup != "" {
+		t.Errorf("config %+v", cfg)
+	}
+	if n := gw.ProjectCalls(); n != 3 {
+		t.Errorf("project reads %d, want one per login", n)
 	}
 }

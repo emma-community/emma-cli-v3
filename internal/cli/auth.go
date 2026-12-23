@@ -55,7 +55,7 @@ or a prompt on a terminal; without a terminal the CLI never prompts.`,
 	fl.BoolVar(&f.secretStdin, "client-secret-stdin", false, "read the client secret from the first line of stdin")
 	fl.StringVar(&f.contour, "contour", "", "emma environment: dev, staging or prod (default: the context's, else prod)")
 	fl.StringVar(&f.apiURL, "api-url", "", "API base URL including /external, instead of a contour")
-	fl.StringVar(&f.projectGroup, "project-group", "", "project group UUID, skipping its lookup")
+	fl.StringVar(&f.projectGroup, "project-group", "", "project group UUID to save; login fails if it is not the project's group")
 	cmd.MarkFlagsMutuallyExclusive("client-secret", "client-secret-stdin")
 	cmd.MarkFlagsMutuallyExclusive("contour", "api-url")
 	_ = cmd.RegisterFlagCompletionFunc("contour", completion.Contours)
@@ -92,22 +92,29 @@ func (a *App) login(cmd *cobra.Command, f loginFlags) error {
 	case ctx.APIURL == "" && ctx.Contour == "":
 		ctx.Contour = "prod"
 	}
+	// Only the flag saves a group: one the context had does not outlive a login.
+	var group uuid.UUID
+	ctx.ProjectGroup = f.projectGroup
 	if f.projectGroup != "" {
-		if _, err := uuid.Parse(f.projectGroup); err != nil {
+		if group, err = uuid.Parse(f.projectGroup); err != nil {
 			return exitcode.Usagef("--project-group %q is not a UUID", f.projectGroup)
 		}
-		ctx.ProjectGroup = f.projectGroup
 	}
 
 	s, err := config.Resolve(&config.Config{CurrentContext: name, Contexts: []config.Context{ctx}}, name, noEnv)
 	if err != nil {
 		return err
 	}
-	c, err := a.newClient(cmd.Context(), s)
+	// Reading the group proves the key against the API, so a pinned group,
+	// from the environment too, must not skip it.
+	c, err := a.newClient(cmd.Context(), s, emma.WithGroupLookup())
 	if err != nil {
-		return err
+		return fmt.Errorf("login failed, nothing saved: %w", err)
 	}
 	scope, err := c.Scope(cmd.Context())
+	if err == nil && f.projectGroup != "" && group != scope.ProjectGroupID {
+		err = exitcode.Usagef("--project-group %s is not the project's group %s", group, scope.ProjectGroupID)
+	}
 	if err != nil {
 		return fmt.Errorf("login failed, nothing saved: %w", err)
 	}

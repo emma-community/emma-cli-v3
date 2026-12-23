@@ -240,10 +240,11 @@ func (a *App) client(ctx context.Context) (*emma.Client, config.Settings, error)
 	return c, s, err
 }
 
-// newClient builds an SDK client from s. Every setting is passed as an
-// explicit option, so the SDK's own reading of the environment never
-// overrides what the CLI resolved.
-func (a *App) newClient(ctx context.Context, s config.Settings) (*emma.Client, error) {
+// newClient builds an SDK client from s. Every setting s holds is passed as an
+// explicit option, so the SDK's own reading of the environment never overrides
+// what the CLI resolved; one s leaves empty the SDK may still read from there.
+// The caller's extra options come on top.
+func (a *App) newClient(ctx context.Context, s config.Settings, extra ...emma.Option) (*emma.Client, error) {
 	if s.ClientID == "" || s.ClientSecret == "" {
 		return nil, &exitcode.AuthError{Err: fmt.Errorf(
 			"not logged in: run `emma auth login` or set %s and %s",
@@ -265,7 +266,7 @@ func (a *App) newClient(ctx context.Context, s config.Settings) (*emma.Client, e
 	if a.HTTPClient != nil {
 		opts = append(opts, emma.WithHTTPClient(a.HTTPClient))
 	}
-	c, err := emma.New(ctx, opts...)
+	c, err := emma.New(ctx, append(opts, extra...)...)
 	if err != nil {
 		return nil, exitcode.Usagef("%v", err)
 	}

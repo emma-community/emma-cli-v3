@@ -95,8 +95,15 @@ emma whoami
 ```
 
 `--contour` is `dev`, `staging` or `prod` (default `prod`); `--api-url` names
-any other gateway (including `/external`). `--project-group` pins the project
-group and skips its lookup.
+any other gateway (including `/external`).
+
+Login always reads the project's group from the API, even when
+`--project-group`, the saved context or `EMMA_PROJECT_GROUP_ID` names one, so a
+key that may not read its project is not saved. `--project-group` saves the
+group with the context, and later commands use it without reading it; login
+fails when it is not the project's group. A login without the flag drops the
+group the context had, and the environment's value is never saved. A failed
+login leaves the config file unchanged.
 
 ## Config
 
@@ -112,7 +119,7 @@ contexts:
     contour: dev
     client-id: my-app
     client-secret: …
-    project-group: …   # optional
+    project-group: …   # optional; commands use it instead of reading the group
 ```
 
 The client secret is stored in plain text in that file; a keychain store is
@@ -125,7 +132,7 @@ planned. Commands never print it (`config view` shows `REDACTED`).
 | `EMMA_CLIENT_ID`        | `client-id`                     |
 | `EMMA_CLIENT_SECRET`    | `client-secret`                 |
 | `EMMA_API_URL`          | `contour` / `api-url`           |
-| `EMMA_PROJECT_GROUP_ID` | `project-group`                 |
+| `EMMA_PROJECT_GROUP_ID` | `project-group` (not for `auth login`, which reads the group) |
 | `EMMA_CONFIG`           | the config file path (`--config` wins) |
 
 With both credential variables set, no config file is needed at all.
@@ -536,7 +543,7 @@ it are written as before (except `emma microvm exec`'s warnings, also waited
 for at most 1 s, see that command), and documents on stdout in full. Under `-o json` (and `-o yaml`) an error is a document on stderr:
 
 ```json
-{"error": "emma: GET /external/v1/projects: HTTP 403 FORBIDDEN: …", "status": 403, "code": "FORBIDDEN", "details": null}
+{"error": "emma: GET /external/v2/companies/…/projects/…: HTTP 403 FORBIDDEN: …", "status": 403, "code": "FORBIDDEN", "details": null}
 ```
 
 `status` is the HTTP status (`null` without an API answer), `code` the API's

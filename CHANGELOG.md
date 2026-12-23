@@ -14,6 +14,16 @@ exit codes may change before 1.0; each change is listed under Behaviour changes.
 
 Behaviour changes:
 
+- `emma auth login` always reads the project's group from
+  `GET /v2/companies/{company}/projects/{project}`, even when
+  `--project-group`, the saved context or `EMMA_PROJECT_GROUP_ID` names one.
+  Before, a named group skipped the only API call made with the key, so a key
+  the API refuses was saved. A failed read saves nothing. The API must serve this route: against
+  one that does not, login fails.
+- `emma auth login --project-group` with another group than the project's
+  exits 1 (USAGE) and saves nothing.
+- `emma auth login` without `--project-group` drops the `project-group` the
+  context had, including one set with `emma config set`.
 - Every command: writing the final error to stderr waits at most 1 s, so a
   stderr that stopped reading (a paused terminal) no longer holds back the
   exit code at that write; the error is then lost. Other notes on stderr

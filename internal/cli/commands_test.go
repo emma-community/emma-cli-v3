@@ -109,6 +109,7 @@ func TestLogin_Validation(t *testing.T) {
 		{[]string{"--client-secret=x"}, "--client-id is required"},
 		{[]string{"--client-id=x", "--contour=qa", sec}, "want dev, staging or prod"},
 		{[]string{"--client-id=x", "--api-url", gw.URL(), "--project-group=nope", sec}, "not a UUID"},
+		{[]string{"--client-id=x", "--api-url", gw.URL(), "--project-group=" + uuid.Nil.String(), sec}, "not a project group UUID"},
 		{[]string{"--client-id=x", "--api-url", "ftp://x", sec}, "WithBaseURL"},
 		{[]string{"--client-id=x", "--client-secret=a", "--client-secret-stdin"}, "none of the others"},
 		{[]string{"--client-id=x", "--contour=dev", "--api-url=http://x", sec}, "none of the others"},
@@ -137,23 +138,20 @@ func TestLogin_BadCredentialsSaveNothing(t *testing.T) {
 	}
 }
 
-func TestLogin_ReloginKeepsContourAndGroup(t *testing.T) {
+func TestLogin_ReloginKeepsContour(t *testing.T) {
 	gw := testutil.NewGateway(t)
 	h := newHarness(t)
 	group := gw.ProjectGroupID.String()
 	h.writeConfig(&config.Config{CurrentContext: "dev", Contexts: []config.Context{
-		{Name: "dev", APIURL: gw.URL(), ClientID: "old", ClientSecret: "old", ProjectGroup: group},
+		{Name: "dev", APIURL: gw.URL(), ClientID: "old", ClientSecret: "old", ProjectGroup: uuid.NewString()},
 	}})
 	r := h.run("auth", "login", "--client-id", testutil.ClientID, "--client-secret", testutil.ClientSecret)
 	if r.code != 0 {
 		t.Fatalf("%d %s", r.code, r.err)
 	}
 	ctx := h.config().Context("dev")
-	if ctx.APIURL != gw.URL() || ctx.ProjectGroup != group || ctx.ClientID != testutil.ClientID {
+	if ctx.APIURL != gw.URL() || ctx.ProjectGroup != "" || ctx.ClientID != testutil.ClientID {
 		t.Errorf("context %+v", ctx)
-	}
-	if gw.ProjectCalls() != 0 {
-		t.Error("a pinned group was looked up")
 	}
 
 	// A login naming a contour replaces the api-url. The fake answers for
