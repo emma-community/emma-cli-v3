@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -110,6 +111,8 @@ func TestLogin_Validation(t *testing.T) {
 		{[]string{"--client-id=x", "--contour=qa", sec}, "want dev, staging or prod"},
 		{[]string{"--client-id=x", "--api-url", gw.URL(), "--project-group=nope", sec}, "not a UUID"},
 		{[]string{"--client-id=x", "--api-url", gw.URL(), "--project-group=" + uuid.Nil.String(), sec}, "not a project group UUID"},
+		{[]string{"--client-id=x", "--api-url", gw.URL(), "--project=nope", sec}, "--project \"nope\" is not a UUID"},
+		{[]string{"--client-id=x", "--api-url", gw.URL(), "--project=" + uuid.Nil.String(), sec}, "is not a UUID"},
 		{[]string{"--client-id=x", "--api-url", "ftp://x", sec}, "WithBaseURL"},
 		{[]string{"--client-id=x", "--client-secret=a", "--client-secret-stdin"}, "none of the others"},
 		{[]string{"--client-id=x", "--contour=dev", "--api-url=http://x", sec}, "none of the others"},
@@ -253,6 +256,19 @@ func TestWhoami_Formats(t *testing.T) {
 	}
 }
 
+func TestWhoami_ProjectClaimWinsOverConfig(t *testing.T) {
+	gw := testutil.NewGateway(t)
+	h := newHarness(t)
+	h.login(gw, "dev")
+	if r := h.run("config", "set", "project", uuid.NewString()); r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.err)
+	}
+	m := decode(t, h.run("whoami", "-o", "json").out)
+	if m["projectId"] != gw.ProjectID.String() || m["permissionLevel"] != "MANAGE" {
+		t.Errorf("json %v", m)
+	}
+}
+
 func TestWhoami_EnvWinsOverFile(t *testing.T) {
 	gw := testutil.NewGateway(t)
 	h := newHarness(t)
@@ -363,20 +379,29 @@ func TestConfigCommands(t *testing.T) {
 	}
 
 	g := uuid.NewString()
-	for _, kv := range [][2]string{{"project-group", g}, {"contour", "staging"}, {"api-url", gw.URL()}} {
+	p := uuid.NewString()
+	for _, kv := range [][2]string{{"project-group", g}, {"project", p}, {"contour", "staging"}, {"api-url", gw.URL()}} {
 		if r := h.run("config", "set", kv[0], kv[1]); r.code != 0 || !strings.Contains(r.out, "set.") {
 			t.Errorf("set %s: %d %s", kv[0], r.code, r.err)
 		}
 	}
 	ctx := h.config().Context("dev")
-	if ctx.ProjectGroup != g || ctx.Contour != "staging" || ctx.APIURL != gw.URL() {
+	if ctx.ProjectGroup != g || ctx.Project != p || ctx.Contour != "staging" || ctx.APIURL != gw.URL() {
 		t.Errorf("after set: %+v", ctx)
+	}
+	if r := h.run("config", "get-contexts"); !regexp.MustCompile(`PROJECT-GROUP +PROJECT *\n`).MatchString(r.out) || !strings.Contains(r.out, p) {
+		t.Errorf("get-contexts lacks the project: %s", r.out)
 	}
 	r = h.run("config", "set", "project-group", "", "-o", "json")
 	if m := decode(t, r.out); r.code != 0 || m["project-group"] != nil || m["client-secret"] != "REDACTED" {
 		t.Errorf("unset group: %d %s", r.code, r.out)
 	}
-	for _, kv := range [][2]string{{"contour", "qa"}, {"project-group", "x"}, {"client-secret", "x"}} {
+	r = h.run("config", "set", "project", "", "-o", "json")
+	if m := decode(t, r.out); r.code != 0 || m["project"] != nil {
+		t.Errorf("unset project: %d %s", r.code, r.out)
+	}
+	for _, kv := range [][2]string{{"contour", "qa"}, {"project-group", "x"}, {"project", "x"},
+		{"project", uuid.Nil.String()}, {"client-secret", "x"}} {
 		if r := h.run("config", "set", kv[0], kv[1]); r.code != exitcode.Usage {
 			t.Errorf("set %v accepted", kv)
 		}
@@ -385,7 +410,7 @@ func TestConfigCommands(t *testing.T) {
 		t.Errorf("set on unknown: %d %s", r.code, r.err)
 	}
 
-	if r := h.run("config", "set", "colour", "x"); r.code != exitcode.Usage || !strings.Contains(r.err, "want one of contour, api-url, project-group\n") {
+	if r := h.run("config", "set", "colour", "x"); r.code != exitcode.Usage || !strings.Contains(r.err, "want one of contour, api-url, project-group, project\n") {
 		t.Errorf("unknown key: %d %s", r.code, r.err)
 	}
 

@@ -133,7 +133,7 @@ func TestMicroVM_OldNamesAreUnknown(t *testing.T) {
 		t.Errorf("emma sandbox: %d %s", r.code, r.err)
 	}
 	for _, key := range []string{"sandbox-domain", "sandbox-api-key", "microvm-domain", "microvm-api-key"} {
-		if r := h.run("config", "set", key, "x"); r.code != exitcode.Usage || !strings.Contains(r.err, "want one of contour, api-url, project-group\n") {
+		if r := h.run("config", "set", key, "x"); r.code != exitcode.Usage || !strings.Contains(r.err, "want one of contour, api-url, project-group, project\n") {
 			t.Errorf("config set %s: %d %s", key, r.code, r.err)
 		}
 	}

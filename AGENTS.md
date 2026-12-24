@@ -55,6 +55,9 @@ commit the secret.
 # Who am I, and may I write? (writes need permissionLevel MANAGE;
 # empty means the token does not say: the API decides per project)
 emma whoami -o json
+#    An app granted several projects or the whole company has no project of
+#    its own: exit 1 until EMMA_PROJECT_ID and EMMA_PROJECT_GROUP_ID (or the
+#    context's project and project-group) name one; its permissionLevel is "".
 
 # Log in without a terminal
 printf '%s\n' "$EMMA_CLIENT_SECRET" | emma auth login --contour dev \

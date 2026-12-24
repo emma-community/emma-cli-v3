@@ -235,6 +235,31 @@ func TestResolve_NoContext(t *testing.T) {
 	}
 }
 
+func TestResolve_Project(t *testing.T) {
+	p1, p2 := uuid.New(), uuid.New()
+	cfg := &Config{CurrentContext: "dev", Contexts: []Context{{Name: "dev", Project: p1.String()}}}
+	if s, err := Resolve(cfg, "", env(nil)); err != nil || s.Project != p1 {
+		t.Errorf("file: %+v %v", s, err)
+	}
+	if s, err := Resolve(cfg, "", env(map[string]string{"EMMA_PROJECT_ID": p2.String()})); err != nil || s.Project != p2 {
+		t.Errorf("env over file: %+v %v", s, err)
+	}
+	if s, _ := Resolve(&Config{}, "", env(nil)); s.Project != uuid.Nil {
+		t.Errorf("unset: %+v", s)
+	}
+	bad := &Config{CurrentContext: "a", Contexts: []Context{{Name: "a", Project: "not-a-uuid"}}}
+	if _, err := Resolve(bad, "", env(nil)); err == nil || !strings.Contains(err.Error(), "project:") {
+		t.Errorf("file: %v", err)
+	}
+	if s, err := Resolve(bad, "", env(map[string]string{"EMMA_PROJECT_ID": p2.String()})); err != nil || s.Project != p2 {
+		t.Errorf("env over a bad file value: %+v %v", s, err)
+	}
+	if _, err := Resolve(&Config{}, "", env(map[string]string{"EMMA_PROJECT_ID": uuid.Nil.String()})); err == nil ||
+		!strings.Contains(err.Error(), "EMMA_PROJECT_ID") {
+		t.Errorf("nil project from env: %v", err)
+	}
+}
+
 func TestResolve_BadGroup(t *testing.T) {
 	cfg := &Config{CurrentContext: "a", Contexts: []Context{{Name: "a", ProjectGroup: "not-a-uuid"}}}
 	if _, err := Resolve(cfg, "", env(nil)); err == nil || !strings.Contains(err.Error(), "project-group") {

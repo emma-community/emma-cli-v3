@@ -130,8 +130,10 @@ func classify(ctx context.Context, err error) error {
 	case exitcode.Of(err) == exitcode.Unknown && exitcode.NoWrite(err):
 		return &exitcode.NoAnswerError{Err: err}
 	case errors.Is(err, emma.ErrProjectRequired):
-		return exitcode.Usagef("%v; such a key needs both %s and a project group "+
-			"(--project-group at login, or %s)", err, emma.EnvProjectID, emma.EnvProjectGroupID)
+		return exitcode.Usagef("%v; a service app without a project of its own needs both "+
+			"its project (--project at login, `emma config set project UUID` after it, or %s) and that project's group "+
+			"(--project-group at login, `emma config set project-group UUID` after it, or %s)",
+			err, emma.EnvProjectID, emma.EnvProjectGroupID)
 	}
 	return err
 }
@@ -265,6 +267,9 @@ func (a *App) newClient(ctx context.Context, s config.Settings, extra ...emma.Op
 	}
 	if s.ProjectGroup != uuid.Nil {
 		opts = append(opts, emma.WithProjectGroup(s.ProjectGroup))
+	}
+	if s.Project != uuid.Nil {
+		opts = append(opts, emma.WithProject(s.Project))
 	}
 	if a.HTTPClient != nil {
 		opts = append(opts, emma.WithHTTPClient(a.HTTPClient))

@@ -21,8 +21,8 @@ func (a *App) configCmd() *cobra.Command {
 		Long: `Show and edit the contexts in the config file (--config, else $` + config.EnvConfig + `,
 else ~/.emma/v3/config.yaml). Client secrets are never printed.
 
-EMMA_CLIENT_ID, EMMA_CLIENT_SECRET, EMMA_API_URL and EMMA_PROJECT_GROUP_ID
-win over the selected context, field by field.`,
+EMMA_CLIENT_ID, EMMA_CLIENT_SECRET, EMMA_API_URL, EMMA_PROJECT_GROUP_ID and
+EMMA_PROJECT_ID win over the selected context, field by field.`,
 	}
 	cmd.AddCommand(a.configViewCmd(), a.getContextsCmd(), a.useContextCmd(), a.configSetCmd())
 	return cmd
@@ -73,11 +73,11 @@ func (a *App) getContextsCmd() *cobra.Command {
 				if c.Name == cfg.CurrentContext {
 					cur = "*"
 				}
-				rows = append(rows, []string{cur, c.Name, firstOf(c.APIURL, c.Contour), c.ClientID, c.ProjectGroup})
+				rows = append(rows, []string{cur, c.Name, firstOf(c.APIURL, c.Contour), c.ClientID, c.ProjectGroup, c.Project})
 			}
 			return a.render(output.View{
 				Data:    output.NewList(red, 0, len(red), int64(len(red))),
-				Headers: []string{"CURRENT", "NAME", "CONTOUR/URL", "CLIENT-ID", "PROJECT-GROUP"},
+				Headers: []string{"CURRENT", "NAME", "CONTOUR/URL", "CLIENT-ID", "PROJECT-GROUP", "PROJECT"},
 				Rows:    rows,
 				Names:   contextNames(red),
 			})
@@ -116,7 +116,7 @@ func (a *App) useContextCmd() *cobra.Command {
 
 // settableKeys are the context fields `config set` edits. Credentials are
 // set only by `auth login`, which checks them.
-var settableKeys = []string{"contour", "api-url", "project-group"}
+var settableKeys = []string{"contour", "api-url", "project-group", "project"}
 
 func (a *App) configSetCmd() *cobra.Command {
 	return &cobra.Command{
@@ -127,6 +127,9 @@ func (a *App) configSetCmd() *cobra.Command {
   contour        dev, staging or prod; clears api-url
   api-url        API base URL including /external; "" clears it
   project-group  project group UUID; "" clears it
+  project        project UUID of a service app without a project of its own
+                 (granted several projects or the whole company); set its
+                 project-group too; "" clears it
 
 Credentials are changed with emma auth login, which checks them.`,
 		Args:      cobra.ExactArgs(2),
@@ -174,6 +177,13 @@ func setField(ctx *config.Context, key, value string) error {
 			}
 		}
 		ctx.ProjectGroup = value
+	case "project":
+		if value != "" {
+			if p, err := uuid.Parse(value); err != nil || p == uuid.Nil {
+				return exitcode.Usagef("project %q is not a UUID", value)
+			}
+		}
+		ctx.Project = value
 	default:
 		return exitcode.Usagef("unknown key %q: want one of %s", key, strings.Join(settableKeys, ", "))
 	}

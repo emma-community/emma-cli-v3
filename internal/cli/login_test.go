@@ -349,6 +349,7 @@ func TestLogin_TokenWithoutProject(t *testing.T) {
 		args           []string
 		refusal        string // what the usage error says is wrong; "" for a login that works
 		reads          int
+		savedProject   string
 		savedGroup     string
 	}{
 		{name: "neither", refusal: "set WithProject or"},
@@ -357,11 +358,15 @@ func TestLogin_TokenWithoutProject(t *testing.T) {
 		{name: "another project's group", project: project, args: []string{"--project-group", other}, refusal: other, reads: 1},
 		{name: "both from the environment", project: project, group: group, reads: 1},
 		{name: "group from the flag", project: project, args: []string{"--project-group", group}, reads: 1, savedGroup: group},
+		{name: "project flag only", args: []string{"--project", project}, refusal: "set WithProjectGroup or"},
+		{name: "project flag, group from the environment", group: group, args: []string{"--project", project}, reads: 1, savedProject: project},
+		{name: "both flags", args: []string{"--project", project, "--project-group", group}, reads: 1, savedProject: project, savedGroup: group},
+		{name: "project flag over the environment", project: other, args: []string{"--project", project, "--project-group", group},
+			reads: 1, savedProject: project, savedGroup: group},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gw := testutil.NewGateway(t)
-			gw.IssueToken(testutil.JWT(map[string]any{"companyGlobalId": gw.CompanyID.String()}))
+			gw := claimlessGateway(t)
 			h := newHarness(t)
 			before := h.seedConfig(gw.URL(), "")
 			t.Setenv(emma.EnvProjectID, tt.project)
@@ -386,11 +391,112 @@ func TestLogin_TokenWithoutProject(t *testing.T) {
 			if m := decode(t, r.out); m["projectId"] != project || m["projectGroupId"] != group {
 				t.Errorf("identity %v", m)
 			}
-			if got := h.config().Context("dev").ProjectGroup; got != tt.savedGroup {
-				t.Errorf("saved group %q, want %q", got, tt.savedGroup)
+			if ctx := h.config().Context("dev"); ctx.Project != tt.savedProject || ctx.ProjectGroup != tt.savedGroup {
+				t.Errorf("saved %+v, want project %q and group %q", ctx, tt.savedProject, tt.savedGroup)
 			}
 		})
 	}
+}
+
+// TestLogin_ProjectOfAnotherKey: the project a token names wins over the
+// flag, so a flag that names another one fails instead of being ignored.
+func TestLogin_ProjectOfAnotherKey(t *testing.T) {
+	gw := testutil.NewGateway(t)
+	h := newHarness(t)
+	before := h.seedConfig(gw.URL(), "")
+	other, own := uuid.NewString(), gw.ProjectID.String()
+	r := h.run(loginArgs("--project", other)...)
+	if r.code != exitcode.Usage || !strings.Contains(r.err, "--project "+other) || !strings.Contains(r.err, own) {
+		t.Errorf("%d %s", r.code, r.err)
+	}
+	h.assertNothingSaved(r, before)
+	if r := h.run(loginArgs("--project", own)...); r.code != 0 || h.config().Context("dev").Project != own {
+		t.Errorf("its own project: %d %s", r.code, r.err)
+	}
+}
+
+// TestLogin_ProjectDoesNotOutliveLogin: a project the context had, even a
+// malformed one, is neither checked nor kept by a login without the flag.
+func TestLogin_ProjectDoesNotOutliveLogin(t *testing.T) {
+	gw := testutil.NewGateway(t)
+	for _, saved := range []string{uuid.NewString(), "nope"} {
+		h := newHarness(t)
+		body := h.seedConfig(gw.URL(), "") + "    project: " + saved + "\n"
+		if err := os.WriteFile(h.cfgPath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r := h.run(loginArgs()...); r.code != 0 || h.config().Context("dev").Project != "" {
+			t.Errorf("%s: %d %s, saved %+v", saved, r.code, r.err, h.config().Context("dev"))
+		}
+	}
+}
+
+// TestLogin_WarnsOfAnotherEnvProject: later commands let the variable win over
+// the project login checked, so login says when the two differ. A token that
+// names its project ignores another one, but a malformed value fails it too.
+func TestLogin_WarnsOfAnotherEnvProject(t *testing.T) {
+	other := uuid.NewString()
+	claimless, own := claimlessGateway, testutil.NewGateway
+	fails := "later commands fail until " + emma.EnvProjectID
+	for _, c := range []struct {
+		name, env, warns string
+		gateway          func(testing.TB) *testutil.Gateway
+	}{
+		{"unset", "", "", claimless},
+		{"the same", testutil.ProjectID.String(), "", claimless},
+		{"another", other, "later commands use " + emma.EnvProjectID, claimless},
+		{"not a UUID", "nope", fails, claimless},
+		{"another, for an app with its own project", other, "", own},
+		{"not a UUID, for an app with its own project", "nope", fails, own},
+		{"the nil UUID, for an app with its own project", uuid.Nil.String(), fails, own},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			gw := c.gateway(t)
+			h := newHarness(t)
+			t.Setenv(emma.EnvProjectID, c.env)
+			h.env[emma.EnvProjectID] = c.env
+			r := h.run(loginArgs("--api-url", gw.URL(), "--project", gw.ProjectID.String(), "--project-group", gw.ProjectGroupID.String())...)
+			if r.code != 0 || strings.Contains(r.err, "Warning:") != (c.warns != "") || !strings.Contains(r.err, c.warns) {
+				t.Errorf("%d %s, want warning %q", r.code, r.err, c.warns)
+			}
+		})
+	}
+}
+
+// TestContextProject: a key without a project acts in the context's project,
+// and EMMA_PROJECT_ID wins over it.
+func TestContextProject(t *testing.T) {
+	gw := claimlessGateway(t)
+	h := newHarness(t)
+	project, group := gw.ProjectID.String(), gw.ProjectGroupID.String()
+	if r := h.run(loginArgs("--api-url", gw.URL(), "--project", project, "--project-group", group)...); r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.err)
+	}
+	path := "{scope}/orders/" + testutil.OperateOrderID
+	gw.On("GET", path, testutil.Reply(200, "order-operate-completed.json"))
+	if r := h.run("order", "get", testutil.OperateOrderID); r.code != 0 || len(gw.Requests("GET", path)) != 1 {
+		t.Errorf("order get in the context's project: %d %s", r.code, r.err)
+	}
+	other := uuid.NewString()
+	h.env[emma.EnvProjectID] = other
+	if m := decode(t, h.run("whoami", "-o", "json").out); m["projectId"] != other || m["permissionLevel"] != "" {
+		t.Errorf("env project: %v", m)
+	}
+	delete(h.env, emma.EnvProjectID)
+	if r := h.run("config", "set", "project", other); r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.err)
+	}
+	if m := decode(t, h.run("whoami", "-o", "json").out); m["projectId"] != other {
+		t.Errorf("switched project: %v", m)
+	}
+}
+
+// claimlessGateway issues the token of an app granted several projects or the
+// whole company: it names the company and no project or level.
+func claimlessGateway(t testing.TB) *testutil.Gateway {
+	gw := testutil.NewGateway(t)
+	gw.IssueToken(testutil.JWT(map[string]any{"companyGlobalId": gw.CompanyID.String()}))
+	return gw
 }
 
 // TestMalformedEnvProject: a project that is not a UUID fails a command before
@@ -409,14 +515,18 @@ func TestMalformedEnvProject(t *testing.T) {
 // TestTokenWithoutProject_LaterCommand: any command that needs the project
 // names the CLI's settings, not only login.
 func TestTokenWithoutProject_LaterCommand(t *testing.T) {
-	gw := testutil.NewGateway(t)
-	gw.IssueToken(testutil.JWT(map[string]any{"companyGlobalId": gw.CompanyID.String()}))
+	gw := claimlessGateway(t)
 	h := newHarness(t)
 	h.seedConfig(gw.URL(), gw.ProjectGroupID.String())
 	t.Setenv(emma.EnvProjectID, "")
 	h.env[emma.EnvClientID], h.env[emma.EnvClientSecret] = testutil.ClientID, testutil.ClientSecret
 	r := h.run("whoami")
-	if r.code != exitcode.Usage || !strings.Contains(r.err, emma.EnvProjectID) || !strings.Contains(r.err, "--project-group") {
-		t.Errorf("%d %s", r.code, r.err)
+	for _, hint := range []string{
+		"--project at login", "`emma config set project UUID` after it", emma.EnvProjectID,
+		"--project-group at login", "`emma config set project-group UUID` after it", emma.EnvProjectGroupID,
+	} {
+		if r.code != exitcode.Usage || !strings.Contains(r.err, hint) {
+			t.Errorf("%d %s, want exit %d with %q", r.code, r.err, exitcode.Usage, hint)
+		}
 	}
 }

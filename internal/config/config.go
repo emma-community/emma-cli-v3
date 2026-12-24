@@ -12,11 +12,12 @@
 //	    client-id: …
 //	    client-secret: …
 //	    project-group: …   # optional; commands use it unread, login always reads the group
+//	    project: …         # for an app without a project of its own
 //	    api-url: …         # optional, overrides the contour
 //
 // The environment wins over the file, field by field, with the SDK's
-// variable names: EMMA_CLIENT_ID, EMMA_CLIENT_SECRET, EMMA_API_URL and
-// EMMA_PROJECT_GROUP_ID (see [Resolve]).
+// variable names: EMMA_CLIENT_ID, EMMA_CLIENT_SECRET, EMMA_API_URL,
+// EMMA_PROJECT_GROUP_ID and EMMA_PROJECT_ID (see [Resolve]).
 package config
 
 import (
@@ -51,6 +52,9 @@ type Context struct {
 	ClientID     string `yaml:"client-id" json:"client-id"`
 	ClientSecret string `yaml:"client-secret" json:"client-secret"`
 	ProjectGroup string `yaml:"project-group,omitempty" json:"project-group,omitempty"`
+	// Project is the project a service app without a project of its own (one
+	// granted several projects or the whole company) acts in.
+	Project string `yaml:"project,omitempty" json:"project,omitempty"`
 }
 
 // ValidContour reports whether c is one of [Contours].

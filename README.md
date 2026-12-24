@@ -104,8 +104,20 @@ group with the context, and later commands use it without reading it; login
 fails when it is not the project's group. A login without the flag drops the
 group the context had, and the environment's value is never saved. A failed
 login leaves the config file unchanged. A login warns on stderr when
-`EMMA_PROJECT_GROUP_ID` is not the group it read, since later commands use the
-variable.
+`EMMA_PROJECT_GROUP_ID` is not the group it read, or when `EMMA_PROJECT_ID`
+would make later commands fail or act in another project than the `--project`
+it checked.
+
+A service app granted several projects, or the whole company, has no project
+of its own: name the project it acts in with `--project` and that project's
+group with `--project-group`, or with `EMMA_PROJECT_ID` and
+`EMMA_PROJECT_GROUP_ID`. Login checks both against the API and saves what the
+flags name; like the group, a project the context had does not outlive a login
+without the flag. Use one context per project, or `emma config set project UUID`
+to switch (and `emma config set project-group UUID` when the project is in
+another group). Its permission level is per project, so `whoami` shows none.
+For an app with a project of its own, `--project` with another project fails
+the login, and a `project` in the context or the environment is ignored.
 
 ## Config
 
@@ -122,6 +134,7 @@ contexts:
     client-id: my-app
     client-secret: …
     project-group: …   # optional; commands use it instead of reading the group
+    project: …         # for an app without a project of its own
 ```
 
 The client secret is stored in plain text in that file; a keychain store is
@@ -135,7 +148,7 @@ planned. Commands never print it (`config view` shows `REDACTED`).
 | `EMMA_CLIENT_SECRET`    | `client-secret`                 |
 | `EMMA_API_URL`          | `contour` / `api-url`           |
 | `EMMA_PROJECT_GROUP_ID` | `project-group`                 |
-| `EMMA_PROJECT_ID`       | nothing in the file: the project of a key whose token names none (granted several projects or the whole company); needs a project group too. A value that is not a UUID fails every command that calls the API |
+| `EMMA_PROJECT_ID`       | `project`; needs the project's group too, and is ignored for a key whose token names its project. A value that is not a UUID fails every command that calls the API |
 | `EMMA_CONFIG`           | the config file path (`--config` wins) |
 
 With both credential variables set, no config file is needed at all.
@@ -143,7 +156,8 @@ With both credential variables set, no config file is needed at all.
 not read `EMMA_API_URL` (the URL comes from `--api-url`, `--contour` or the
 context), and it reads the group from the API instead of using
 `EMMA_PROJECT_GROUP_ID` (without `--project-group`, a value that is not a UUID
-still fails it).
+still fails it). In the same way `--project` wins over `EMMA_PROJECT_ID`, whose
+value then causes a warning at most.
 
 ## Commands
 
@@ -154,7 +168,7 @@ still fails it).
 | `emma config view` | print the config, secrets redacted |
 | `emma config get-contexts` | list contexts, `*` marks the current one |
 | `emma config use-context NAME` | switch the current context |
-| `emma config set KEY VALUE` | set `contour`, `api-url` or `project-group` of a context |
+| `emma config set KEY VALUE` | set `contour`, `api-url`, `project-group` or `project` of a context |
 | `emma whoami` | company, project group, project and permission level |
 | `emma version` | CLI, SDK and Go versions |
 | `emma completion bash\|zsh\|fish\|powershell` | shell completion script |
