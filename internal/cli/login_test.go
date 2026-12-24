@@ -413,6 +413,7 @@ func TestTokenWithoutProject_LaterCommand(t *testing.T) {
 	gw.IssueToken(testutil.JWT(map[string]any{"companyGlobalId": gw.CompanyID.String()}))
 	h := newHarness(t)
 	h.seedConfig(gw.URL(), gw.ProjectGroupID.String())
+	t.Setenv(emma.EnvProjectID, "")
 	h.env[emma.EnvClientID], h.env[emma.EnvClientSecret] = testutil.ClientID, testutil.ClientSecret
 	r := h.run("whoami")
 	if r.code != exitcode.Usage || !strings.Contains(r.err, emma.EnvProjectID) || !strings.Contains(r.err, "--project-group") {
