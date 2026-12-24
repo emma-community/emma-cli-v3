@@ -53,6 +53,8 @@ func (a *App) whoamiCmd() *cobra.Command {
 		Short: "Show the company, project group, project and permission level of the credentials",
 		Long: `Show who the CLI acts as: the service app's company, project group and
 project, and its permission level (READ, OPERATE or MANAGE). Writes need MANAGE.
+The level is empty for a key whose token names no project: the API then decides
+per project.
 
 -o name prints the project id.`,
 		Args: cobra.NoArgs,

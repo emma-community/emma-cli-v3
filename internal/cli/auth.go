@@ -93,10 +93,9 @@ func (a *App) login(cmd *cobra.Command, f loginFlags) error {
 		ctx.Contour = "prod"
 	}
 	// Only the flag saves a group: one the context had does not outlive a login.
-	var group uuid.UUID
 	ctx.ProjectGroup = f.projectGroup
 	if f.projectGroup != "" {
-		if group, err = uuid.Parse(f.projectGroup); err != nil {
+		if _, err := uuid.Parse(f.projectGroup); err != nil {
 			return exitcode.Usagef("--project-group %q is not a UUID", f.projectGroup)
 		}
 	}
@@ -112,8 +111,8 @@ func (a *App) login(cmd *cobra.Command, f loginFlags) error {
 		return fmt.Errorf("login failed, nothing saved: %w", err)
 	}
 	scope, err := c.Scope(cmd.Context())
-	if err == nil && f.projectGroup != "" && group != scope.ProjectGroupID {
-		err = exitcode.Usagef("--project-group %s is not the project's group %s", group, scope.ProjectGroupID)
+	if err == nil && s.ProjectGroup != uuid.Nil && s.ProjectGroup != scope.ProjectGroupID {
+		err = exitcode.Usagef("--project-group %s is not the project's group %s", s.ProjectGroup, scope.ProjectGroupID)
 	}
 	if err != nil {
 		return fmt.Errorf("login failed, nothing saved: %w", err)
@@ -127,7 +126,11 @@ func (a *App) login(cmd *cobra.Command, f loginFlags) error {
 	_, _ = fmt.Fprintf(a.IO.Err, "Logged in; context %q saved to %s and made current.\n", name, path)
 	// Later commands let the variable win over the group just read.
 	if v := a.Getenv(emma.EnvProjectGroupID); v != "" {
-		if g, err := uuid.Parse(v); err != nil || g != scope.ProjectGroupID {
+		switch g, err := uuid.Parse(v); {
+		case err != nil || g == uuid.Nil:
+			_, _ = fmt.Fprintf(a.IO.Err, "Warning: later commands fail until %s=%q, not a project group UUID, is unset or set to %s\n",
+				emma.EnvProjectGroupID, v, scope.ProjectGroupID)
+		case g != scope.ProjectGroupID:
 			_, _ = fmt.Fprintf(a.IO.Err, "Warning: later commands use %s=%q, not the group %s this login read\n",
 				emma.EnvProjectGroupID, v, scope.ProjectGroupID)
 		}

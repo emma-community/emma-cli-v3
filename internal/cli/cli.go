@@ -129,6 +129,9 @@ func classify(ctx context.Context, err error) error {
 			Msg: fmt.Sprintf("interrupted by %s before anything was written: nothing was ordered", sig)}
 	case exitcode.Of(err) == exitcode.Unknown && exitcode.NoWrite(err):
 		return &exitcode.NoAnswerError{Err: err}
+	case errors.Is(err, emma.ErrProjectRequired):
+		return exitcode.Usagef("%v: this service app has no project of its own; set %s to the project, and its group "+
+			"with --project-group at login or %s", err, emma.EnvProjectID, emma.EnvProjectGroupID)
 	}
 	return err
 }

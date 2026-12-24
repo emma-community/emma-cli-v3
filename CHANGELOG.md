@@ -35,9 +35,12 @@ Behaviour changes:
 - A key granted several projects or the whole company, whose token names no
   project, now works with `EMMA_PROJECT_ID` and a project group
   (`--project-group` or `EMMA_PROJECT_GROUP_ID`) set; `emma auth login` checks
-  the group against the API as for any key. Without them the command exits 1
-  (USAGE) and names the missing setting; before, such a key always failed with
-  exit 6 (AUTH).
+  the group against the API as for any key. Without them login and every
+  command that needs the project exit 1 (USAGE) and name the missing setting;
+  before, they always failed with exit 6 (AUTH) for such a key.
+- An `EMMA_PROJECT_ID` that is not a UUID fails every command that calls the
+  API with exit 1 (USAGE), also for a key whose token names its project.
+  Before, the variable was not read.
 - Every command: writing the final error to stderr waits at most 1 s, so a
   stderr that stopped reading (a paused terminal) no longer holds back the
   exit code at that write; the error is then lost. Other notes on stderr

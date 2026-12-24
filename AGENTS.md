@@ -52,7 +52,8 @@ commit the secret.
 ## Recipes
 
 ```sh
-# Who am I, and may I write? (writes need permissionLevel MANAGE)
+# Who am I, and may I write? (writes need permissionLevel MANAGE;
+# empty means the token does not say: the API decides per project)
 emma whoami -o json
 
 # Log in without a terminal

@@ -287,14 +287,15 @@ func TestLogin_WarnsOfAnotherEnvGroup(t *testing.T) {
 	right, other := group.String(), uuid.NewString()
 	for name, c := range map[string]struct {
 		env, flag string
-		warns     bool
+		warns     string // what the warning says of later commands; "" for none
 	}{
-		"unset":                     {},
-		"the same":                  {env: right},
-		"the same in another case":  {env: strings.ToUpper(right)},
-		"another":                   {env: other, warns: true},
-		"another, with the flag":    {env: other, flag: right, warns: true},
-		"not a UUID, with the flag": {env: "nope", flag: right, warns: true},
+		"unset":                       {},
+		"the same":                    {env: right},
+		"the same in another case":    {env: strings.ToUpper(right)},
+		"another":                     {env: other, warns: "later commands use"},
+		"another, with the flag":      {env: other, flag: right, warns: "later commands use"},
+		"not a UUID, with the flag":   {env: "nope", flag: right, warns: "later commands fail"},
+		"the nil UUID, with the flag": {env: uuid.Nil.String(), flag: right, warns: "later commands fail"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			gw := testutil.NewGateway(t)
@@ -322,13 +323,13 @@ func TestLogin_WarnsOfAnotherEnvGroup(t *testing.T) {
 					warnings = append(warnings, line)
 				}
 			}
-			if !c.warns {
+			if c.warns == "" {
 				if len(warnings) != 0 {
 					t.Errorf("warnings %q", warnings)
 				}
 				return
 			}
-			if len(warnings) != 1 || !strings.Contains(warnings[0], emma.EnvProjectGroupID) ||
+			if len(warnings) != 1 || !strings.Contains(warnings[0], c.warns) || !strings.Contains(warnings[0], emma.EnvProjectGroupID) ||
 				!strings.Contains(warnings[0], c.env) || !strings.Contains(warnings[0], right) {
 				t.Errorf("warnings %q, stderr %s", warnings, r.err)
 			}
@@ -373,8 +374,8 @@ func TestLogin_TokenWithoutProject(t *testing.T) {
 				t.Errorf("%d project reads, want %d", n, tt.reads)
 			}
 			if tt.refusal != "" {
-				if r.code != exitcode.Usage || !strings.Contains(r.err, tt.refusal) {
-					t.Errorf("%d %s, want exit %d naming %s", r.code, r.err, exitcode.Usage, tt.refusal)
+				if r.code != exitcode.Usage || !strings.Contains(r.err, tt.refusal) || !strings.Contains(r.err, "--project-group") {
+					t.Errorf("%d %s, want exit %d naming %s and the flag", r.code, r.err, exitcode.Usage, tt.refusal)
 				}
 				h.assertNothingSaved(r, before)
 				return
@@ -389,5 +390,18 @@ func TestLogin_TokenWithoutProject(t *testing.T) {
 				t.Errorf("saved group %q, want %q", got, tt.savedGroup)
 			}
 		})
+	}
+}
+
+// TestMalformedEnvProject: a project that is not a UUID fails a command before
+// any request, also for a key whose token names its project.
+func TestMalformedEnvProject(t *testing.T) {
+	gw := testutil.NewGateway(t)
+	h := newHarness(t)
+	h.seedConfig(gw.URL(), "")
+	t.Setenv(emma.EnvProjectID, "nope")
+	r := h.run("whoami")
+	if r.code != exitcode.Usage || !strings.Contains(r.err, emma.EnvProjectID) || gw.ProjectCalls() != 0 {
+		t.Errorf("%d %s, %d project reads", r.code, r.err, gw.ProjectCalls())
 	}
 }
