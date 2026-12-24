@@ -66,6 +66,7 @@ func TestOf(t *testing.T) {
 		{"token claims", fmt.Errorf("%w: not a JWT", emma.ErrTokenClaims), Auth},
 		{"project not listed", fmt.Errorf("%w: p", emma.ErrProjectNotListed), Auth},
 		{"project not found", fmt.Errorf("%w: p: %w", emma.ErrProjectNotListed, apiErr(404, "/v2/companies/c/projects/p")), Auth},
+		{"project required", fmt.Errorf("%w: set a project", emma.ErrProjectRequired), Usage},
 		{"auth error", &AuthError{Err: errors.New("not logged in")}, Auth},
 		{"command failed", fmt.Errorf("exec: %w", &CommandError{ExitCode: 2}), CommandFailed},
 		{"command outcome unknown", &OutcomeUnknownError{Msg: "m", Err: errors.New("stream broke")}, Unknown},

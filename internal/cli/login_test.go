@@ -335,3 +335,59 @@ func TestLogin_WarnsOfAnotherEnvGroup(t *testing.T) {
 		})
 	}
 }
+
+// TestLogin_TokenWithoutProject: a key granted several projects or the whole
+// company has a token that names no project. Its project and group must be
+// given, and the group is still checked against the API.
+func TestLogin_TokenWithoutProject(t *testing.T) {
+	gw := testutil.NewGateway(t)
+	project, group, other := gw.ProjectID.String(), gw.ProjectGroupID.String(), uuid.NewString()
+	tests := []struct {
+		name           string
+		project, group string // environment
+		args           []string
+		refusal        string // what the usage error names; "" for a login that works
+		reads          int
+		savedGroup     string
+	}{
+		{name: "neither", refusal: emma.EnvProjectID},
+		{name: "group only", args: []string{"--project-group", group}, refusal: emma.EnvProjectID},
+		{name: "project only", project: project, refusal: emma.EnvProjectGroupID},
+		{name: "another project's group", project: project, args: []string{"--project-group", other}, refusal: other, reads: 1},
+		{name: "both from the environment", project: project, group: group, reads: 1},
+		{name: "group from the flag", project: project, args: []string{"--project-group", group}, reads: 1, savedGroup: group},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gw := testutil.NewGateway(t)
+			gw.IssueToken(testutil.JWT(map[string]any{"companyGlobalId": gw.CompanyID.String()}))
+			h := newHarness(t)
+			before := h.seedConfig(gw.URL(), "")
+			t.Setenv(emma.EnvProjectID, tt.project)
+			h.env[emma.EnvProjectID] = tt.project
+			h.pinGroupEnv(t, tt.group)
+
+			r := h.run(loginArgs(append(tt.args, "-o", "json")...)...)
+
+			if n := gw.ProjectCalls(); n != tt.reads {
+				t.Errorf("%d project reads, want %d", n, tt.reads)
+			}
+			if tt.refusal != "" {
+				if r.code != exitcode.Usage || !strings.Contains(r.err, tt.refusal) {
+					t.Errorf("%d %s, want exit %d naming %s", r.code, r.err, exitcode.Usage, tt.refusal)
+				}
+				h.assertNothingSaved(r, before)
+				return
+			}
+			if r.code != exitcode.OK {
+				t.Fatalf("%d %s", r.code, r.err)
+			}
+			if m := decode(t, r.out); m["projectId"] != project || m["projectGroupId"] != group {
+				t.Errorf("identity %v", m)
+			}
+			if got := h.config().Context("dev").ProjectGroup; got != tt.savedGroup {
+				t.Errorf("saved group %q, want %q", got, tt.savedGroup)
+			}
+		})
+	}
+}

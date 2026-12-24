@@ -135,6 +135,7 @@ planned. Commands never print it (`config view` shows `REDACTED`).
 | `EMMA_CLIENT_SECRET`    | `client-secret`                 |
 | `EMMA_API_URL`          | `contour` / `api-url`           |
 | `EMMA_PROJECT_GROUP_ID` | `project-group`                 |
+| `EMMA_PROJECT_ID`       | nothing in the file: the project of a key whose token names none (granted several projects or the whole company); needs a project group too |
 | `EMMA_CONFIG`           | the config file path (`--config` wins) |
 
 With both credential variables set, no config file is needed at all.
