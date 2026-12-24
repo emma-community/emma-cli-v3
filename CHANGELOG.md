@@ -8,24 +8,48 @@ exit codes may change before 1.0; each change is listed under Behaviour changes.
 ## Unreleased
 
 - Service apps without a project of their own (granted several projects or
-  the whole company) work: `emma auth login --project UUID --project-group
-  UUID`, the context field `project` (`emma config set project UUID`) and
-  `EMMA_PROJECT_ID` name the project they act in. Without a project and its
-  group such an app exits 1 (USAGE) and the message names the settings; it
-  used to exit 6 (AUTH). `whoami` shows an empty permission level for it, and
-  `config get-contexts` a PROJECT column. `auth login` checks the
-  credentials with `EMMA_PROJECT_ID` and `EMMA_PROJECT_GROUP_ID` when they are
-  set, as every later command uses them; it saves neither. Apps whose token names a project
-  are unchanged; for them `project` is ignored. Needs emma-go-sdk-v3 with
-  `WithProject`.
-
-- emma-go-sdk-v3 v0.4.0 → v0.5.0, the SDK's first public release. Building
-  from source no longer needs `GOPRIVATE` or access to a private repository,
-  and CI no longer reads the `EMMA_SDK_READ_TOKEN` secret. No command or
-  output changes.
+  the whole company) can keep their project in a context: `emma auth login
+  --project UUID --project-group UUID` checks and saves both, `emma config set
+  project UUID` switches, and `config get-contexts` has a PROJECT column.
+  `EMMA_PROJECT_ID` wins over the context's `project`. For an app whose token
+  names its project, `project` is ignored, and `--project` with another
+  project fails the login. `whoami` shows an empty permission level for an app
+  without a project.
+- emma-go-sdk-v3 v0.4.0 → v0.7.0. Since v0.5.0, the SDK's first public
+  release, building from source no longer needs `GOPRIVATE` or access to a
+  private repository, and CI no longer reads the `EMMA_SDK_READ_TOKEN` secret.
+  v0.7.0 brings the project read listed first under Behaviour changes.
+- Requires an API that serves
+  `GET /v2/companies/{company}/projects/{project}`: `emma auth login` fails
+  against one that does not.
 
 Behaviour changes:
 
+- `emma auth login` always reads the project's group from
+  `GET /v2/companies/{company}/projects/{project}`, even when
+  `--project-group`, the saved context or `EMMA_PROJECT_GROUP_ID` names one.
+  Before, a named group skipped the only API call made with the key, so a key
+  the API refuses was saved. A failed read saves nothing. After a login, a
+  warning on stderr says when `EMMA_PROJECT_GROUP_ID` is not the group read.
+- `emma auth login --project-group` with another group than the project's
+  exits 1 (USAGE) and saves nothing.
+- `emma auth login` without `--project-group` drops the `project-group` the
+  context had, including one set with `emma config set`.
+- Every command that needs the project group and has no pinned one (no
+  `project-group` in the context, no `EMMA_PROJECT_GROUP_ID`) now reads
+  `GET /v2/companies/{company}/projects/{project}` instead of
+  `GET /v1/projects`, and against an API without that route fails with exit 6
+  (AUTH).
+- A key granted several projects or the whole company, whose token names no
+  project, now works with a project (`--project`, the context's `project` or
+  `EMMA_PROJECT_ID`) and its group (`--project-group`, the context's
+  `project-group` or `EMMA_PROJECT_GROUP_ID`) set; `emma auth login` checks
+  the group against the API as for any key. Without them login and every
+  command that needs the project exit 1 (USAGE) and name the missing setting;
+  before, they always failed with exit 6 (AUTH) for such a key.
+- An `EMMA_PROJECT_ID` that is not a UUID fails every command that calls the
+  API with exit 1 (USAGE), also for a key whose token names its project.
+  Before, the variable was not read.
 - Every command: writing the final error to stderr waits at most 1 s, so a
   stderr that stopped reading (a paused terminal) no longer holds back the
   exit code at that write; the error is then lost. Other notes on stderr
@@ -43,77 +67,46 @@ Behaviour changes:
 - `emma product template`: every `subnetwork` line it creates now has an
   `addressSpace` placeholder. Plan check accepts a subnetwork without one,
   but Hetzner refuses it after the order is placed ("invalid subnetwork").
-
-- `emma microvm exec`: when the microVM agent itself answers Unavailable or
-  DeadlineExceeded before it sent anything, the exit is 5 `NO_USABLE_ANSWER`
-  (it was 5 `OUTCOME_UNKNOWN`), with a message that does not say a retry is
-  safe: verify before re-running a command that is not idempotent. A broken
-  connection or a proxy's 502/503 before any answer stays `OUTCOME_UNKNOWN`.
-- `emma microvm exec -o json|yaml` keeps at most 16 MiB of stdout and 16 MiB of
-  stderr and adds `"truncated": true` when it dropped the rest (the key is
-  absent otherwise). A connect refused with HTTP 400 or 409 adds what it usually
-  means (the microVM's lifetime limit, the microVM is not running) after the
-  runtime's message. A connect answered with HTTP 404 (code `NOT_FOUND`, exit
-  unchanged) adds that the microVM is killed: it was deleted or its time ran
-  out. A connect resumes a paused microVM, so a 404 means it no longer exists.
-- `emma microvm exec`: Ctrl-C or SIGTERM while the command runs now
-  terminates the command in the microVM (SIGTERM, SIGKILL 5 s later) and
-  exits 130 or 143 `INTERRUPTED` with `details.killed` true; before, the
-  CLI only stopped reading and the command ran on. When the command's end is
-  not seen the exit is 5: it may still be running. Child processes it started
-  may still run. A second Ctrl-C or SIGTERM while the command is being
-  terminated ends the CLI at once: no document, no `details.killed`, and
-  the command may still be running.
-- `emma microvm exec`: a connect that got no answer exits 5
-  `NO_USABLE_ANSWER` without saying a rerun is safe: the runtime may have
-  resumed the microVM.
-- `emma microvm exec` keeps the microVM alive while the command runs: it
-  extends the microVM's lifetime every half lifetime (`timeoutSeconds`,
-  5 minutes when unset) and asks for it on connect. A refused extension never
-  stops the command; it is a warning on stderr, or `"warnings"` in the
-  `-o json`/`-o yaml` document. A stream that breaks after a refused
-  extension says the microVM may have paused.
-- `emma microvm exec`: a refused lifetime extension is tried again an
-  eighth of the lifetime later, never more than 15 s later, while the last
-  one granted lasts, then at the half-lifetime cadence; the first extension is counted
-  from the connect. When the run fails under `-o json`/`-o yaml`, the
-  warnings are in `details.warnings` of the error document. When the
-  runtime refuses the lifetime asked for on connect, the CLI extends the
-  microVM by the runtime's default, 5 minutes.
-- `emma microvm exec`: when the CLI cannot write the command's output (other
-  than a closed pipe) it terminates the command and exits 5
-  `OUTCOME_UNKNOWN` naming the write error (the command may still be
-  running or may have ended); before, it exited 1 and the command ran
-  on. A write that fails while the command is already being terminated
-  (`--timeout`, Ctrl-C) keeps that exit (4, 130, 143) and warns that the
-  output is cut short. A write that fails on the final `-o json`/`-o yaml`
-  document keeps a confirmed outcome (exit 4, 130, 143 or 7) and adds the
-  write error to the message; a command that succeeded exits 1. A stalled
-  output reader (a pager nobody scrolls) no
-  longer holds off `--timeout`, Ctrl-C or the lifetime extensions, nor does a
-  stalled stderr that the warnings go to; output that arrives while the
-  command is being terminated and the reader is still busy, or a last write
-  the reader has not taken when the command ends, is cut short with one
-  warning. Its warnings on stderr, the connect's included, are each waited
-  for at most 1 s. A closed pipe still ends the CLI by SIGPIPE, with no
-  signal to the command.
-- `emma microvm exec --timeout D` is new: it terminates the command after D
-  (SIGTERM, then SIGKILL 5 s later) and exits 4 `TIMEOUT` with
-  `details.killed` and `details.status`; the document keeps the output.
-  There is no default limit. A D whose padded start deadline exceeds the
-  agent's ten-digit `Connect-Timeout-Ms` (9999999999 ms) exits 1 before the
-  microVM is connected.
 - Exit code 7 `COMMAND_FAILED` is new: `emma microvm exec` exits with it when
   the command it ran exited non-zero or by a signal.
 
 Other changes:
 
 - `emma microvm exec ID -- CMD [ARGS...]` runs a command in a microVM (the
-  product `micro-vm`) and streams its output; `-o json` prints
-  `{instanceId, sandboxId, exitCode, stdout, stderr}`. It needs the config
-  keys `microvm-domain` and `microvm-api-key` (`config set microvm-api-key -`
-  reads the key from stdin) or `EMMA_MICROVM_DOMAIN` and `EMMA_MICROVM_API_KEY`.
-  The key is never printed.
+  product `micro-vm`) and streams its output; `-o json`/`-o yaml` print
+  `{instanceId, sandboxId, exitCode, stdout, stderr}`, with at most 16 MiB
+  each of stdout and stderr (`"truncated": true` when the rest was dropped).
+  It uses the normal emma login, with no separate microVM domain or API key
+  (ones that a build from source saved in the config file are ignored).
+  - It needs the OPERATE permission on the project. A service app with
+    `FULL_ACCESS` and companies in some account states are refused.
+  - A paused microVM is refused and not resumed: run `emma instance resume`
+    first. A microVM that paused itself because its lifetime ran out may still
+    be listed as running, and then `resume` is refused too.
+  - A refusal before the command starts exits 2, or 6 for HTTP 401 and 403.
+    No usable answer before the command was sent is 5 `NO_USABLE_ANSWER`;
+    once it was sent, 5 `OUTCOME_UNKNOWN` (it may have run). When the
+    microVM's agent reports that nothing was started, the exit is 5
+    `NO_USABLE_ANSWER` without saying a retry is safe.
+  - The platform cuts a command's connection after 1 hour: exit 5, and the
+    command may still be running, whatever `--timeout` says.
+  - While the command runs the CLI extends the microVM's lifetime
+    (`timeoutSeconds`, 5 minutes when unset). A refused extension is a warning
+    on stderr, or `warnings` in the `-o json`/`-o yaml` document, and never
+    stops the command by itself; the CLI stops waiting once the microVM is
+    gone or no longer running.
+  - `--timeout D` terminates the command after D (SIGTERM, then SIGKILL 5 s
+    later): exit 4 `TIMEOUT` with `details.killed` and the output so far.
+    There is no default limit. Ctrl-C or SIGTERM terminates it the same way:
+    exit 130 or 143 `INTERRUPTED`; a second one ends the CLI at once. The exit
+    is 5 when the command's end is not seen, also when the platform refuses
+    the signal (maximum run time reached, microVM being changed) or is too
+    slow to deliver it. Child processes of the command may still run.
+  - When the output cannot be written (a full disk), the CLI terminates the
+    command and exits 5 `OUTCOME_UNKNOWN`. A stalled reader holds off neither
+    `--timeout` nor Ctrl-C. A closed pipe (`| head`) ends the CLI by
+    SIGPIPE, and the command runs on. Its warnings on stderr are each waited
+    for at most 1 s.
 
 - Homebrew on macOS: the cask clears the quarantine flag after install. With
   v0.1.0, Gatekeeper killed `emma` on first run ("Apple could not verify").

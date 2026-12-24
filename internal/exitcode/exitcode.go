@@ -6,7 +6,8 @@
 //	0  OK            the command succeeded; an order completed
 //	1  Usage         bad flags or arguments, invalid input, a refused prompt
 //	                 without a terminal, or a local failure (config file)
-//	2  APIRefusal    the API refused the request with a 4xx (not 401/403)
+//	2  APIRefusal    the API refused the request with a 4xx (not 401/403, nor
+//	                 a 404 of the project read)
 //	3  OrderFailed   an order ended failed, partial_failure or accept_failed,
 //	                 or it completed but its instance is not in the state it
 //	                 aimed at
@@ -21,7 +22,9 @@
 //	                 and nothing was written (NO_USABLE_ANSWER: 5xx, network,
 //	                 408/425/429, an unreadable answer)
 //	6  Auth          no or wrong credentials, or the app lacks the permission
-//	                 (HTTP 401 or 403, token issue refused, unreadable token)
+//	                 (HTTP 401 or 403, token issue refused, unreadable token),
+//	                 or the project read answered 404 or gave no usable
+//	                 project group
 //	7  CommandFailed a command run in a microVM (emma microvm exec) ended
 //	                 with a non-zero exit code or by a signal
 //	130, 143         interrupted by SIGINT or SIGTERM before any write was

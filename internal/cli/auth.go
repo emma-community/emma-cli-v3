@@ -55,8 +55,8 @@ or a prompt on a terminal; without a terminal the CLI never prompts.`,
 	fl.BoolVar(&f.secretStdin, "client-secret-stdin", false, "read the client secret from the first line of stdin")
 	fl.StringVar(&f.contour, "contour", "", "emma environment: dev, staging or prod (default: the context's, else prod)")
 	fl.StringVar(&f.apiURL, "api-url", "", "API base URL including /external, instead of a contour")
-	fl.StringVar(&f.projectGroup, "project-group", "", "project group UUID, skipping its lookup")
-	fl.StringVar(&f.project, "project", "", "project UUID, for a service app without a project of its own; needs --project-group")
+	fl.StringVar(&f.projectGroup, "project-group", "", "project group UUID to save; login fails if it is not the project's group")
+	fl.StringVar(&f.project, "project", "", "project UUID to save, for a service app without a project of its own; needs its project group too")
 	cmd.MarkFlagsMutuallyExclusive("client-secret", "client-secret-stdin")
 	cmd.MarkFlagsMutuallyExclusive("contour", "api-url")
 	_ = cmd.RegisterFlagCompletionFunc("contour", completion.Contours)
@@ -93,30 +93,39 @@ func (a *App) login(cmd *cobra.Command, f loginFlags) error {
 	case ctx.APIURL == "" && ctx.Contour == "":
 		ctx.Contour = "prod"
 	}
+	// Only the flags save a project and a group: those the context had do not
+	// outlive a login.
+	ctx.Project, ctx.ProjectGroup = f.project, f.projectGroup
 	if f.projectGroup != "" {
 		if _, err := uuid.Parse(f.projectGroup); err != nil {
 			return exitcode.Usagef("--project-group %q is not a UUID", f.projectGroup)
 		}
-		ctx.ProjectGroup = f.projectGroup
 	}
 	if f.project != "" {
 		if p, err := uuid.Parse(f.project); err != nil || p == uuid.Nil {
 			return exitcode.Usagef("--project %q is not a UUID", f.project)
 		}
-		ctx.Project = f.project
 	}
 
-	// The credentials checked are the ones saved; the project settings of the
-	// environment win over the file in every later command, so here too.
-	s, err := config.Resolve(&config.Config{CurrentContext: name, Contexts: []config.Context{ctx}}, name, a.scopeEnv)
+	s, err := config.Resolve(&config.Config{CurrentContext: name, Contexts: []config.Context{ctx}}, name, noEnv)
 	if err != nil {
 		return err
 	}
-	c, err := a.newClient(cmd.Context(), s)
+	// Reading the group proves the key against the API, so a pinned group,
+	// from the environment too, must not skip it.
+	c, err := a.newClient(cmd.Context(), s, emma.WithGroupLookup())
 	if err != nil {
-		return err
+		return fmt.Errorf("login failed, nothing saved: %w", err)
 	}
 	scope, err := c.Scope(cmd.Context())
+	switch {
+	case err != nil:
+	case s.Project != uuid.Nil && s.Project != scope.ProjectID:
+		// The project a token names wins, so the flag would be ignored.
+		err = exitcode.Usagef("--project %s is not the service app's own project %s", s.Project, scope.ProjectID)
+	case s.ProjectGroup != uuid.Nil && s.ProjectGroup != scope.ProjectGroupID:
+		err = exitcode.Usagef("--project-group %s is not the project's group %s", s.ProjectGroup, scope.ProjectGroupID)
+	}
 	if err != nil {
 		return fmt.Errorf("login failed, nothing saved: %w", err)
 	}
@@ -127,7 +136,28 @@ func (a *App) login(cmd *cobra.Command, f loginFlags) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(a.IO.Err, "Logged in; context %q saved to %s and made current.\n", name, path)
+	if f.project != "" { // without the flag, login itself used the variable
+		a.warnOfEnv(emma.EnvProjectID, "project", scope.ProjectID)
+	}
+	a.warnOfEnv(emma.EnvProjectGroupID, "project group", scope.ProjectGroupID)
 	return a.render(identityOf(name, c.BaseURL(), scope).view())
+}
+
+// warnOfEnv says when the variable differs from the id this login checked:
+// later commands let the variable win.
+func (a *App) warnOfEnv(variable, what string, checked uuid.UUID) {
+	v := a.Getenv(variable)
+	if v == "" {
+		return
+	}
+	switch id, err := uuid.Parse(v); {
+	case err != nil || id == uuid.Nil:
+		_, _ = fmt.Fprintf(a.IO.Err, "Warning: later commands fail until %s=%q, not a %s UUID, is unset or set to %s\n",
+			variable, v, what, checked)
+	case id != checked:
+		_, _ = fmt.Fprintf(a.IO.Err, "Warning: later commands use %s=%q, not the %s %s this login checked\n",
+			variable, v, what, checked)
+	}
 }
 
 // loginSecret returns the client secret from the flag, stdin, the
@@ -204,10 +234,4 @@ func firstOf(vals ...string) string {
 	return ""
 }
 
-// scopeEnv is the environment's project and project group alone.
-func (a *App) scopeEnv(name string) string {
-	if name == emma.EnvProjectID || name == emma.EnvProjectGroupID {
-		return a.Getenv(name)
-	}
-	return ""
-}
+func noEnv(string) string { return "" }

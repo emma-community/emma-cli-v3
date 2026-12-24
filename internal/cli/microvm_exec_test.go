@@ -114,12 +114,9 @@ func TestLeaseOf(t *testing.T) {
 	}
 }
 
-// The connect asks for the instance's lifetime, or the runtime's default.
+// The refreshes follow the instance's lifetime, or the runtime's default:
+// one every half of it.
 func TestMicroVMExec_LeaseFromTheInstance(t *testing.T) {
-	h, gw, rt := microVMHarness(t)
-	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != 0 {
-		t.Fatalf("code %d: %s", r.code, r.err)
-	}
 	var doc map[string]any
 	if err := json.Unmarshal(testutil.Fixture("instance-microvm.json"), &doc); err != nil {
 		t.Fatal(err)
@@ -127,12 +124,26 @@ func TestMicroVMExec_LeaseFromTheInstance(t *testing.T) {
 	inst := doc["instance"].(map[string]any)
 	inst["attributes"] = inst["attributes"].([]any)[:2]
 	without, _ := json.Marshal(doc)
-	gw.On("GET", "{scope}/product-instances/"+microVMInstance, testutil.Reply(http.StatusOK, string(without)))
-	if r := h.run("microvm", "exec", microVMInstance, "--", "id"); r.code != 0 {
-		t.Fatalf("code %d: %s", r.code, r.err)
-	}
-	if got := rt.ConnectBodies(); len(got) != 2 || got[0] != `{"timeout":120}` || got[1] != `{"timeout":300}` {
-		t.Errorf("connect bodies %q", got)
+	for _, tc := range []struct {
+		name, instance string
+		cadence        time.Duration
+	}{
+		{"timeoutSeconds 120", "instance-microvm.json", fixtureCadence},
+		{"no timeoutSeconds", string(without), 150 * time.Second},
+	} {
+		h, gw, rt, fc := clockedHarness(t)
+		gw.On("GET", "{scope}/product-instances/"+microVMInstance, testutil.Reply(http.StatusOK, tc.instance))
+		ch := runAsync(h, "microvm", "exec", microVMInstance, "--", "id")
+		fc.AwaitTimer(t, tc.cadence)
+		fc.Advance(tc.cadence)
+		waitFor(t, func() bool { return len(rt.Refreshes()) == 1 }, "the refresh")
+		rt.Push(endEvent(0, true, "exit status 0"))
+		if r := awaitRun(t, ch); r.code != 0 || r.err != "" {
+			t.Errorf("%s: code %d: %s", tc.name, r.code, r.err)
+		}
+		if a := rt.Admissions(); len(a) != 1 || a[0].Body != "" || rt.Refreshes()[0].Body != "" {
+			t.Errorf("%s: admissions %v, refreshes %v", tc.name, a, rt.Refreshes())
+		}
 	}
 }
 
@@ -149,8 +160,8 @@ func TestMicroVMExec_RefreshWarning(t *testing.T) {
 	if r.code != 0 || !strings.Contains(r.err, "Warning: the runtime refused to extend the microVM lifetime") || !strings.Contains(r.err, "429") {
 		t.Errorf("code %d, stderr %q", r.code, r.err)
 	}
-	if refs := rt.Refreshes(); refs[0].Duration != 120 || len(rt.Signals()) != 0 {
-		t.Errorf("refreshes %+v, signals %v", refs, rt.Signals())
+	if len(rt.Signals()) != 0 {
+		t.Errorf("signals %v", rt.Signals())
 	}
 }
 
@@ -558,16 +569,17 @@ func TestMicroVMExec_RenderErrorWithoutAKill(t *testing.T) {
 // break says the microVM may have paused.
 func TestMicroVMExec_PausedMidRunHint(t *testing.T) {
 	h, _, rt, fc := clockedHarness(t)
-	rt.OnRefresh(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusConflict) })
-	ch := runAsync(h, "microvm", "exec", microVMInstance, "--", "make")
+	rt.OnRefresh(testutil.PausedOrTimeUp)
+	ch := runAsync(h, "microvm", "exec", microVMInstance, "-o", "json", "--", "make")
 	fc.AwaitTimer(t, fixtureCadence)
 	fc.Advance(fixtureCadence)
-	waitFor(t, func() bool { return len(rt.Refreshes()) == 1 }, "the refresh")
-	time.Sleep(20 * time.Millisecond)
+	fc.AwaitCreated(t, fixtureRetry, 2) // the refusal was taken
 	rt.Break(connect.NewError(connect.CodeUnavailable, errors.New("paused")))
 	r := awaitRun(t, ch)
-	if r.code != exitcode.Unknown || !strings.Contains(r.err, "Error: ") || !strings.Contains(r.err[strings.LastIndex(r.err, "Error: "):], "409") {
-		t.Errorf("code %d, stderr %s", r.code, r.err)
+	// The refusal's own code does not replace OUTCOME_UNKNOWN.
+	if e := decode(t, r.err); r.code != exitcode.Unknown || e["code"] != exitcode.CodeOutcomeUnknown ||
+		!strings.Contains(e["error"].(string), "the microVM is paused or has reached its maximum run time") || !strings.Contains(e["error"].(string), hintPaused) {
+		t.Errorf("code %d, stderr %v", r.code, e)
 	}
 
 	// No refresh was refused: the break is the generic pause.
@@ -601,7 +613,7 @@ func TestMicroVMExec_TimeoutFlag(t *testing.T) {
 }
 
 // --timeout's padded start deadline must fit the ten-digit Connect-Timeout-Ms
-// header before the microVM is connected.
+// header before anything is sent.
 func TestMicroVMExec_TimeoutLimit(t *testing.T) {
 	for _, tc := range []struct {
 		timeout string
@@ -619,13 +631,10 @@ func TestMicroVMExec_TimeoutLimit(t *testing.T) {
 		if got := rt.StartTimeouts(); len(got) != 1 || got[0] != tc.header {
 			t.Errorf("--timeout %s: Connect-Timeout-Ms %q, want %q", tc.timeout, got, tc.header)
 		}
-		if got := rt.ConnectBodies(); len(got) != 1 {
-			t.Errorf("--timeout %s: connect bodies %q", tc.timeout, got)
-		}
 	}
 
 	// One millisecond more pads to 1e10, an eleven-digit header: refused
-	// before the API is called or the VM is resumed.
+	// before the API is called.
 	h, gw, rt := microVMHarness(t)
 	r := h.run("microvm", "exec", microVMInstance, "--timeout", "9999990000ms", "--", "id")
 	if r.code != exitcode.Usage || !strings.Contains(r.err, "--timeout") || !strings.Contains(r.err, "9999999999") ||
@@ -638,8 +647,8 @@ func TestMicroVMExec_TimeoutLimit(t *testing.T) {
 	if got := gw.UserAgents(); len(got) != 0 {
 		t.Errorf("called the API before refusing the timeout: %d requests", len(got))
 	}
-	if got := rt.ConnectBodies(); len(got) != 0 {
-		t.Errorf("connected before refusing the timeout: %q", got)
+	if got := rt.Admissions(); len(got) != 0 {
+		t.Errorf("admitted before refusing the timeout: %v", got)
 	}
 	if got := rt.Starts(); len(got) != 0 {
 		t.Errorf("started: %v", got)
@@ -688,6 +697,31 @@ func TestMicroVMExec_TimeoutNotConfirmed(t *testing.T) {
 	r := awaitRun(t, ch)
 	if r.code != exitcode.Unknown || !strings.Contains(r.err, "may still be running") {
 		t.Errorf("code %d, stderr %q", r.code, r.err)
+	}
+}
+
+// An interrupt while the admission is still unanswered starts nothing: exit
+// 130 or 143, INTERRUPTED.
+func TestMicroVMExec_InterruptedAtAdmission(t *testing.T) {
+	for sig, want := range map[os.Signal]int{os.Interrupt: exitcode.InterruptedSIGINT, syscall.SIGTERM: exitcode.InterruptedSIGTERM} {
+		h, gw, rt := microVMHarness(t)
+		arrived := make(chan struct{})
+		rt.OnAdmission(func(_ http.ResponseWriter, r *http.Request) {
+			close(arrived)
+			<-r.Context().Done()
+		})
+		ctx, cancel := context.WithCancelCause(context.Background())
+		h.ctx = ctx
+		ch := runAsync(h, "microvm", "exec", microVMInstance, "-o", "json", "--", "make")
+		<-arrived
+		cancel(&signalCause{sig: sig})
+		r := awaitRun(t, ch)
+		if r.code != want || decode(t, r.err)["code"] != "INTERRUPTED" {
+			t.Errorf("%v: code %d, stderr %s", sig, r.code, r.err)
+		}
+		if got := gw.Requests("POST", testutil.MicroVMStart); len(got) != 0 {
+			t.Errorf("%v: started: %v", sig, got)
+		}
 	}
 }
 

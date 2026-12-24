@@ -15,7 +15,7 @@ Rules for scripts and AI agents that run the `emma` CLI.
   | 3 | ORDER_FAILED | the order failed (`code` `ORDER_FAILED`: read `details.statusReason`), or a day-2 order completed but the instance is not in its target state (`INSTANCE_NOT_IN_TARGET_STATE`: read `details.state`); nothing to retry blindly |
   | 4 | TIMEOUT | an order was placed and is not finished: still running at `--timeout`, interrupted by Ctrl-C or SIGTERM while waiting, or stuck in `accept_failed` for more than 3 minutes (`ORDER_ACCEPT_STALLED`; `details.orderId`, `details.status`): `emma order wait ID` again, or `emma order get ID` later; never re-order. `emma microvm exec --timeout`: the command ran past it and was terminated (`details.killed`, `details.status`); child processes may still run |
   | 5 | OUTCOME_UNKNOWN | outcome unknown, or no usable answer: see "Exit 5" below before acting again |
-  | 6 | AUTH | credentials or permission: stop and tell the user; retrying will not help |
+  | 6 | AUTH | credentials or permission, or the project read answered 404 or gave no usable project group: stop and tell the user; retrying will not help |
   | 7 | COMMAND_FAILED | `emma microvm exec`: the command ran in the microVM and exited non-zero (`details.exitCode`); the CLI and the microVM are fine |
   | 130 | INTERRUPTED | interrupted by SIGINT before anything was written (`INTERRUPTED`, "nothing was ordered"): nothing to clean up; run it again if still wanted. `emma microvm exec` (`details.killed`): the command was terminated in the microVM; check its effect before running it again. A second Ctrl-C or SIGTERM while it is being terminated ends the CLI at once, with no document and no `details.killed`: the command may still run |
   | 143 | INTERRUPTED | the same for SIGTERM |
@@ -52,7 +52,8 @@ commit the secret.
 ## Recipes
 
 ```sh
-# Who am I, and may I write? (writes need permissionLevel MANAGE)
+# Who am I, and may I write? (writes need permissionLevel MANAGE;
+# empty means the token does not say: the API decides per project)
 emma whoami -o json
 #    An app granted several projects or the whole company has no project of
 #    its own: exit 1 until EMMA_PROJECT_ID and EMMA_PROJECT_GROUP_ID (or the
@@ -139,10 +140,9 @@ Exit 5 has four shapes; `code` and `details` tell them apart.
   network, an HTML page): nothing was written, so retrying is safe. Wait
   `details.retryAfterSeconds` when present, else back off 5 s, doubling to 60 s,
   and give up after a few tries. Exception, `emma microvm exec`: when the message
-  starts "the runtime reports that nothing was started in the microVM" or "the
-  runtime did not answer the connect", no command was started as far as the
-  CLI can tell but it cannot prove it, so do not retry a command that is not
-  idempotent before checking its effect.
+  starts "the runtime reports that nothing was started in the microVM", no
+  command was started as far as the CLI can tell but it cannot prove it, so do
+  not retry a command that is not idempotent before checking its effect.
 - `details.idempotencyKey` is set: the write may have happened. Do not order
   again with a new key. Look first: `emma order list -o json`. If the order is
   not there, replay it with the same key:
@@ -235,32 +235,49 @@ emma order list --stage ATTENTION -o json          # the project's failed orders
 ### Run a command in a microVM
 
 ```sh
-# Once: the microVM runtime's domain and your company's microVM API key
-# (from the environment; never on the command line).
-export EMMA_MICROVM_DOMAIN=microvm.example.com EMMA_MICROVM_API_KEY=…
-
+# The normal emma login, with the OPERATE permission on the project.
 # The microVM is a product instance: order it (product key `micro-vm`), then
 id=$(emma order changes "$order" -o name)
 emma microvm exec "$id" -o json -- sh -c 'python3 --version'
 #   0: done. stdout {instanceId, sandboxId, exitCode, stdout, stderr[, truncated][, warnings]}.
 #   7: COMMAND_FAILED: the command exited non-zero; read stdout .exitCode
 #      and .stderr. The microVM is fine; fix the command.
-#   2 NOT_A_MICROVM: the instance has no sandboxId (not a microVM, or its
-#      order has not completed). 2 NOT_FOUND: the microVM is gone.
-#   6: the microVM API key is missing or refused: tell the user.
-#   5 OUTCOME_UNKNOWN: the stream broke after the command started; it may
-#      have run. Check its effect before running it again.
+#   2: nothing was started. NOT_A_MICROVM: the instance has no sandboxId (not
+#      a microVM, or its order has not completed). Else read stderr .status:
+#      404: the instance or its microVM is gone. 422 "not powered on": it is
+#      paused; exec never resumes it: `emma instance resume "$id" --wait`,
+#      then run again. Other 422: it has reached its maximum run time, is
+#      being changed, or paused by itself and is still listed as running
+#      (resume is then refused too). For these and any other status: read
+#      .error and tell the user. MICROVM_REFUSED (.status null): the microVM
+#      refused the command itself: read .error and fix the command.
+#   6: the login is refused or lacks OPERATE (a service app with FULL_ACCESS
+#      is refused too): tell the user. Companies in some account states are
+#      refused as well: read .status and .error and tell the user.
+#   5 NO_USABLE_ANSWER: no usable answer before the command was sent, or it
+#      could not be sent: nothing was started, retrying is safe. A platform
+#      error body may put its own .code there instead; only OUTCOME_UNKNOWN
+#      says the command may have run. But when the
+#      message says the runtime reports that nothing was started, a retry is
+#      not promised safe: verify first when the command is not idempotent.
+#   5 OUTCOME_UNKNOWN: the command was sent and no clear answer came, or its
+#      output broke off, among others because the platform cuts the connection
+#      after 1 hour; it may have run or still be running. .status may be a
+#      4xx, also 404: it does not show that nothing was started or that the
+#      microVM is gone. Check its effect before running it again.
 #   4 TIMEOUT (--timeout D only): the command ran past D and was terminated
 #      (SIGTERM, SIGKILL 5 s later); details.killed, details.status; the
 #      document on stdout keeps its output. Child processes may still run.
-#      A D whose padded deadline passes 9999999999 ms exits 1 before connect.
+#      A D whose padded deadline passes 9999999999 ms exits 1 before anything
+#      is sent.
 #   130/143 INTERRUPTED, details.killed: Ctrl-C/SIGTERM terminated the
 #      command in the microVM the same way. A second Ctrl-C/SIGTERM during
 #      that ends the CLI at once (shell status 130/143): no document, no
 #      details.killed, and the command may still be running: check it.
-#   5 OUTCOME_UNKNOWN "may still be running": a kill was sent but its end
-#      was not seen; or the microVM paused (the message names the refused
-#      lifetime extension). Check before running it again.
+#   5 OUTCOME_UNKNOWN "may still be running": the CLI tried to terminate the
+#      command and did not see it end (the signal was refused, too slow, or
+#      ignored); or the microVM paused or is gone (the message names the
+#      refused lifetime extension). Check before running it again.
 #   5 OUTCOME_UNKNOWN "could not write the command's output": the CLI's
 #      stdout or stderr failed (a full disk) and the CLI tried to terminate
 #      the command; it may still be running or may have ended: check
@@ -271,14 +288,9 @@ emma microvm exec "$id" -o json -- sh -c 'python3 --version'
 #      write error to the message (with exit 0 the write error is exit 1).
 #      A stalled stdout or stderr reader does
 #      not hold off --timeout or Ctrl-C; output during the kill is then cut
-#      short, with one warning. Its warnings on stderr, the connect's
-#      included, and the final error are each waited for at most 1 s: none
-#      of them holds back the exit code.
-#   5 NO_USABLE_ANSWER: the connect got no usable answer, or the agent says
-#      nothing was started; a retry is not promised safe (the connect may
-#      have resumed the microVM): verify first when the command is not
-#      idempotent.
-#   stdout .warnings (stderr .details.warnings on an error): the runtime
+#      short, with one warning. Its warnings on stderr and the final error are
+#      each waited for at most 1 s: none of them holds back the exit code.
+#   stdout .warnings (stderr .details.warnings on an error): the platform
 #      refused to extend the microVM's lifetime; the command ran on, but the
 #      microVM may pause under a long command.
 #   stdout .truncated true: stdout or stderr went past 16 MiB and the rest
@@ -288,7 +300,8 @@ emma instance delete "$id" --yes --wait -o json   # delete by order, as any inst
 
 The command runs without a shell (`-- sh -c '…'` for one) and gets no stdin.
 The CLI keeps the microVM alive while the command runs; there is no default
-time limit, so give `--timeout` to a command that may hang.
+time limit, so give `--timeout` to a command that may hang. The platform cuts
+the connection of a command after 1 hour, whatever `--timeout` says.
 
 ### Presets
 

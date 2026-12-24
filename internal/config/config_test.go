@@ -48,6 +48,34 @@ func TestLoad_Errors(t *testing.T) {
 	}
 }
 
+// A config file with the removed microVM settings still loads; the next save
+// drops them.
+func TestLoad_RemovedMicroVMKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	old := "current-context: dev\ncontexts:\n  - name: dev\n    contour: dev\n    client-id: id\n    client-secret: s\n" +
+		"    microvm-domain: old.example\n    microvm-api-key: old-key\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctx := cfg.Context("dev"); ctx == nil || *ctx != (Context{Name: "dev", Contour: "dev", ClientID: "id", ClientSecret: "s"}) {
+		t.Errorf("context %+v", ctx)
+	}
+	if err := Save(cfg, path); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path) //nolint:gosec // the test's own temp file
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "microvm") || !strings.Contains(string(got), "client-secret: s") {
+		t.Errorf("saved %s", got)
+	}
+}
+
 func TestSave_PermsAndRoundTrip(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX modes")
@@ -190,27 +218,6 @@ func TestResolve_EnvOverFile(t *testing.T) {
 	s, _ = Resolve(cfg, "other", env(map[string]string{"EMMA_CLIENT_SECRET": "env-secret"}))
 	if s.ClientID != "o-id" || s.ClientSecret != "env-secret" || s.APIURL != "https://gw.example/external" || s.Context != "other" {
 		t.Errorf("named context: %+v", s)
-	}
-}
-
-func TestResolve_MicroVM(t *testing.T) {
-	cfg := &Config{CurrentContext: "dev", Contexts: []Context{
-		{Name: "dev", MicroVMDomain: "file.example", MicroVMAPIKey: "file-key"},
-	}}
-	s, _ := Resolve(cfg, "", env(nil))
-	if s.MicroVMDomain != "file.example" || s.MicroVMAPIKey != "file-key" {
-		t.Errorf("file: %+v", s)
-	}
-	s, _ = Resolve(cfg, "", env(map[string]string{EnvMicroVMAPIKey: "env-key"}))
-	if s.MicroVMDomain != "file.example" || s.MicroVMAPIKey != "env-key" {
-		t.Errorf("key from env: %+v", s)
-	}
-	s, _ = Resolve(&Config{}, "", env(map[string]string{EnvMicroVMDomain: "env.example", EnvMicroVMAPIKey: "env-key"}))
-	if s.MicroVMDomain != "env.example" || s.MicroVMAPIKey != "env-key" {
-		t.Errorf("env only: %+v", s)
-	}
-	if red := cfg.Redacted(); red.Contexts[0].MicroVMAPIKey != "REDACTED" || cfg.Contexts[0].MicroVMAPIKey != "file-key" {
-		t.Errorf("redacted %+v, original %+v", red, cfg)
 	}
 }
 

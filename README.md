@@ -95,15 +95,28 @@ emma whoami
 ```
 
 `--contour` is `dev`, `staging` or `prod` (default `prod`); `--api-url` names
-any other gateway (including `/external`). `--project-group` pins the project
-group and skips its lookup.
+any other gateway (including `/external`).
+
+Login always reads the project's group from the API, even when
+`--project-group`, the saved context or `EMMA_PROJECT_GROUP_ID` names one, so a
+key that may not read its project is not saved. `--project-group` saves the
+group with the context, and later commands use it without reading it; login
+fails when it is not the project's group. A login without the flag drops the
+group the context had, and the environment's value is never saved. A failed
+login leaves the config file unchanged. A login warns on stderr when
+`EMMA_PROJECT_GROUP_ID` is not the group it read, or `EMMA_PROJECT_ID` not the
+`--project` it checked, since later commands use the variables.
 
 A service app granted several projects, or the whole company, has no project
-of its own: name the project it acts in with `--project` and its group with
-`--project-group` (the group cannot be looked up for such an app). Use one
-context per project, or `emma config set project UUID` to switch (and
-`emma config set project-group UUID` when the project is in another group). Its
-permission level is per project, so `whoami` shows none.
+of its own: name the project it acts in with `--project` and that project's
+group with `--project-group`, or with `EMMA_PROJECT_ID` and
+`EMMA_PROJECT_GROUP_ID`. Login checks both against the API and saves what the
+flags name; like the group, a project the context had does not outlive a login
+without the flag. Use one context per project, or `emma config set project UUID`
+to switch (and `emma config set project-group UUID` when the project is in
+another group). Its permission level is per project, so `whoami` shows none.
+For an app with a project of its own, `--project` with another project fails
+the login, and a `project` in the context or the environment is ignored.
 
 ## Config
 
@@ -119,15 +132,12 @@ contexts:
     contour: dev
     client-id: my-app
     client-secret: …
-    project-group: …   # optional
+    project-group: …   # optional; commands use it instead of reading the group
     project: …         # for an app without a project of its own
-    microvm-domain: …  # optional, for emma microvm
-    microvm-api-key: … # optional, for emma microvm
 ```
 
-The client secret and the microVM API key are stored in plain text in that
-file; a keychain store is planned. Commands never print them (`config view`
-shows `REDACTED`).
+The client secret is stored in plain text in that file; a keychain store is
+planned. Commands never print it (`config view` shows `REDACTED`).
 
 **The environment wins over the file**, field by field, with the SDK's names:
 
@@ -137,12 +147,15 @@ shows `REDACTED`).
 | `EMMA_CLIENT_SECRET`    | `client-secret`                 |
 | `EMMA_API_URL`          | `contour` / `api-url`           |
 | `EMMA_PROJECT_GROUP_ID` | `project-group`                 |
-| `EMMA_PROJECT_ID`       | `project`                       |
-| `EMMA_MICROVM_DOMAIN`   | `microvm-domain`                |
-| `EMMA_MICROVM_API_KEY`  | `microvm-api-key`               |
+| `EMMA_PROJECT_ID`       | `project`; needs the project's group too, and is ignored for a key whose token names its project. A value that is not a UUID fails every command that calls the API |
 | `EMMA_CONFIG`           | the config file path (`--config` wins) |
 
 With both credential variables set, no config file is needed at all.
+`emma auth login` differs: its flags win over the credential variables, it does
+not read `EMMA_API_URL` (the URL comes from `--api-url`, `--contour` or the
+context), and it reads the group from the API instead of using
+`EMMA_PROJECT_GROUP_ID` (without `--project-group`, a value that is not a UUID
+still fails it).
 
 ## Commands
 
@@ -153,7 +166,7 @@ With both credential variables set, no config file is needed at all.
 | `emma config view` | print the config, secrets redacted |
 | `emma config get-contexts` | list contexts, `*` marks the current one |
 | `emma config use-context NAME` | switch the current context |
-| `emma config set KEY VALUE` | set `contour`, `api-url`, `project-group`, `project`, `microvm-domain` or `microvm-api-key` (value `-`, key on stdin) of a context |
+| `emma config set KEY VALUE` | set `contour`, `api-url`, `project-group` or `project` of a context |
 | `emma whoami` | company, project group, project and permission level |
 | `emma version` | CLI, SDK and Go versions |
 | `emma completion bash\|zsh\|fish\|powershell` | shell completion script |
@@ -258,68 +271,104 @@ order wait ID` (or read it with `emma order get ID`); never order again.
 
 A microVM is ordered as the product with key `micro-vm` (`emma apply`) and
 deleted with `emma instance delete`, like any instance. `emma microvm exec`
-runs a command in one:
+runs a command in one, with your normal emma login:
 
 ```sh
-emma config set microvm-domain microvm.example.com
-printf '%s\n' "$KEY" | emma config set microvm-api-key -   # your company's microVM API key
 emma microvm exec "$id" -- uname -a
 emma microvm exec "$id" -o json -- sh -c 'ls / | wc -l'   # {instanceId, sandboxId, exitCode, stdout, stderr[, truncated][, warnings]}
 emma microvm exec "$id" --timeout 10m -- make test       # SIGTERM after 10 minutes
 ```
 
-The command runs as given, without a shell, and stdin is not passed; a
-paused microVM is resumed first. Output streams as it comes (`-o json` prints
-it at the end, at most 16 MiB of stdout and 16 MiB of stderr; past that the rest
-is dropped and the document says `"truncated": true`). The command's own non-zero exit is exit 7 `COMMAND_FAILED`
-with `details.exitCode`. The instance must carry the `sandboxId` attribute
-(set when its order completes); any other instance exits 2 `NOT_A_MICROVM`.
-A refused key exits 6. A failure before the microVM runtime
-answered the connect exits 5 `NO_USABLE_ANSWER`: no command was started, but
-the runtime may have resumed the microVM; check before running a command that
-is not idempotent again. When the runtime's agent itself answers
-Unavailable or DeadlineExceeded before it sent anything, the exit is also 5
-`NO_USABLE_ANSWER`, but the message says only that the runtime reports that
-nothing was started and does not say a retry is safe: verify before re-running
-a command that is not idempotent. A broken stream after the command started,
-or a connection that broke or a proxy that answered 502/503 before any answer
-from the agent, exits 5 `OUTCOME_UNKNOWN` (it may have run). The key can only connect and run
-commands: microVMs are created and deleted by order only.
+It needs the OPERATE permission on the project; READ is not enough. The
+platform also refuses a service app with `FULL_ACCESS`, and companies in
+some account states. The instance must carry the `sandboxId` attribute (set
+when its order completes); any other instance exits 2 `NOT_A_MICROVM`.
 
-While the command runs the CLI extends the microVM's lifetime (its
-`timeoutSeconds`, 5 minutes when unset) every half lifetime, so a long
-command is not paused under it; a failed extension is tried again an eighth
-of the lifetime later, never more than 15 s later, while the last one granted
-lasts. When the runtime refuses the lifetime the connect asks for, the CLI
-counts on the runtime's default, 5 minutes, and extends the microVM by that.
-When the runtime refuses an extension the command keeps running and the CLI
-warns once per cause ("Warning: ..." on stderr; under `-o json`/`-o yaml` in
-the document's `warnings`, or in `details.warnings` of the error document
-when the run fails); the runtime may then pause the microVM, which breaks the
-stream: exit 5 `OUTCOME_UNKNOWN`, and the message says so. `--timeout D` ends the command
-after D: SIGTERM, then SIGKILL 5 s later; exit 4 `TIMEOUT` with
-`details.killed` true and the output it wrote. The timeout plus the kill's
-reserve (the 5 s grace, the 2 s confirm and the 3 s start slack: 10 s) must
-fit the agent's ten-digit deadline (9999999999 ms), or the command exits 1
-before the microVM is connected. Ctrl-C or SIGTERM to the CLI
-terminates the command the same way: exit 130 or 143 `INTERRUPTED` with
-`details.killed`. A second Ctrl-C or SIGTERM while the command is being
-terminated ends the CLI at once: no document, no `details.killed`, and the
-command may still be running. Only the command is signalled: child processes it started
-may still run. When its end is not seen 2 s after SIGKILL the exit is 5: the
-command may still be running. When the CLI cannot write the command's output
-(a full disk, say) it terminates the command the same way and exits 5
-`OUTCOME_UNKNOWN` with the write error: the command may still be running or
-may have ended; a write that fails while the command
-is already being terminated (`--timeout`, Ctrl-C) keeps that exit and warns
-that the output is cut short. A write that fails on the final `-o json` or
-`-o yaml` document keeps a confirmed outcome (exit 4, 130, 143 or 7, with
-its details) and adds the write error to the error message; a command that
-succeeded exits 1 with the write error. A stalled output reader (a pager
-nobody scrolls), or a stalled stderr that the warnings go to, does not hold
-off `--timeout`, Ctrl-C or the lifetime extensions; output that arrives while the command is being terminated and the reader is still busy, or a last write the reader has not taken when the command ends, is cut short with one warning. Its warnings on stderr, the connect's included, are each waited for at most 1 s, as the final error is (see below): no warning or error of the CLI's own holds back the exit code. A closed pipe (`| head`) ends the CLI
-by SIGPIPE as for any program, and then no signal is sent: the command in the
-microVM runs on.
+The command runs as given, without a shell, and stdin is not passed. Output
+streams as it comes (`-o json` prints it at the end, at most 16 MiB of stdout
+and 16 MiB of stderr; past that the rest is dropped and the document says
+`"truncated": true`). The command's own non-zero exit is exit 7
+`COMMAND_FAILED` with `details.exitCode`.
+
+**A paused microVM is not resumed**: `exec` refuses it (exit 2) and runs
+nothing. Resume it with `emma instance resume ID --wait`. A microVM that
+paused itself because its lifetime ran out may still be listed as running,
+and then `resume` is refused too.
+
+When `exec` fails:
+
+- The platform refuses the run before the command starts (the microVM is not
+  running or is deleted, has reached its maximum run time, is being changed):
+  nothing was started, exit 2, or 6 for HTTP 401 and 403. The message is the
+  platform's, sometimes with a hint.
+- Before it sends the command the CLI asks the platform to admit the run. A
+  408, 425, 429, 5xx or no answer there exits 5 `NO_USABLE_ANSWER` (or the
+  `code` of the platform's error body, when it has one): nothing was started,
+  so retrying is safe.
+- A 408, 425, 429 or 5xx answer to the command itself, a 400, 404, 409 or 422
+  that does not show the platform refused it before passing it on (a bare
+  "Not Found", say), a connection that broke after the command was sent, or
+  output that broke off, exits 5 `OUTCOME_UNKNOWN`: the command may have run,
+  or may still be running. A command that could not be sent at all (no
+  connection) is `NO_USABLE_ANSWER`.
+- When the microVM's agent itself answers Unavailable or DeadlineExceeded
+  before it sent anything, the exit is 5 `NO_USABLE_ANSWER`, but the message
+  says only that nothing was reported as started and does not say a retry is
+  safe: verify before re-running a command that is not idempotent.
+
+**Long commands.** While the command runs the CLI extends the microVM's
+lifetime (its `timeoutSeconds`, 5 minutes when unset, at most 1 hour at a
+time) every half lifetime, so a long command is not paused under it; a failed
+extension is tried again an eighth of the lifetime later, about 2 s at least and never more than 15 s
+later, while the last one granted lasts. A refused extension does not stop the
+command: the CLI warns once per cause ("Warning: ..." on stderr; under
+`-o json`/`-o yaml` in the document's `warnings`, or in `details.warnings`
+of the error document when the run fails). The microVM may then pause, which
+breaks the stream: exit 5 `OUTCOME_UNKNOWN`, and the message says so. The CLI
+also stops waiting, with exit 5, when two extensions in a row answer that the
+microVM does not exist (404), or when the last granted lifetime has run out
+and two in a row are refused because the microVM does not exist or is not
+running (404, 422).
+
+**The platform cuts a command's connection after 1 hour.** The CLI then exits
+5 `OUTCOME_UNKNOWN` and the command may still be running. A `--timeout` longer
+than 1 hour is accepted, but does not lift this limit.
+
+**Ending a command.** `--timeout D` ends the command after D: SIGTERM, then
+SIGKILL 5 s later; exit 4 `TIMEOUT` with `details.killed` true and the output
+it wrote. The timeout plus the kill's reserve (the 5 s grace, the 2 s confirm
+and the 3 s start slack: 10 s) must fit the agent's ten-digit deadline
+(9999999999 ms), or the command exits 1 before anything is sent. Ctrl-C or
+SIGTERM to the CLI terminates the command the same way: exit 130 or 143
+`INTERRUPTED` with `details.killed`. A second Ctrl-C or SIGTERM while the
+command is being terminated ends the CLI at once: no document, no
+`details.killed`, and the command may still be running. A command that catches
+SIGTERM and exits by itself keeps its own exit code when the signal was answered
+with an error or the connection broke before the answer. A command that had
+already ended when SIGTERM was sent (the signal finds no process) keeps its own
+result. Only the command is signalled: child processes it started may still run. The exit is 5, and the
+command may still be running, when the CLI does not see it end: the platform
+refuses the signal (the microVM has reached its maximum run time or is being
+changed), is too slow to deliver it (about 2 s), or the command does not end
+within 2 s of SIGKILL.
+
+When the CLI cannot write the command's output (a full disk, say) it
+terminates the command the same way and exits 5 `OUTCOME_UNKNOWN` with the
+write error: the command may still be running or may have ended; a write that
+fails while the command is already being terminated (`--timeout`, Ctrl-C)
+keeps that exit and warns that the output is cut short. A write that fails on
+the final `-o json` or `-o yaml` document keeps a confirmed outcome (exit 4,
+130, 143 or 7, with its details) and adds the write error to the error
+message; a command that succeeded exits 1 with the write error. A stalled
+output reader (a pager nobody scrolls), or a stalled stderr that the warnings
+go to, does not hold off `--timeout`, Ctrl-C or the lifetime extensions;
+output that arrives while the command is being terminated and the reader is
+still busy, or a last write the reader has not taken when the command ends, is
+cut short with one warning. Its warnings on stderr are each waited for at most
+1 s, as the final error is (see below): no warning or error of the CLI's own
+holds back the exit code. A closed pipe (`| head`) ends the CLI by SIGPIPE as
+for any program, and then no signal is sent: the command in the microVM runs
+on.
 
 ### Presets
 
@@ -514,7 +563,7 @@ it are written as before (except `emma microvm exec`'s warnings, also waited
 for at most 1 s, see that command), and documents on stdout in full. Under `-o json` (and `-o yaml`) an error is a document on stderr:
 
 ```json
-{"error": "emma: GET /external/v1/projects: HTTP 403 FORBIDDEN: …", "status": 403, "code": "FORBIDDEN", "details": null}
+{"error": "emma: GET /external/v2/companies/…/projects/…: HTTP 403 FORBIDDEN: …", "status": 403, "code": "FORBIDDEN", "details": null}
 ```
 
 `status` is the HTTP status (`null` without an API answer), `code` the API's
@@ -527,11 +576,11 @@ error code or the CLI's (`USAGE`, `AUTH`, `TIMEOUT`, `OUTCOME_UNKNOWN`,
 |---|---|---|
 | 0 | OK | success; an order completed |
 | 1 | USAGE | usage or validation error, a prompt refused without a terminal, or a local failure (config file) |
-| 2 | API_REFUSAL | the API refused the request (4xx other than 401/403) |
+| 2 | API_REFUSAL | the API refused the request (4xx other than 401/403 and a 404 of the project read) |
 | 3 | ORDER_FAILED | an order ended `failed` or `partial_failure`, or a day-2 order completed but the instance is not in its target state |
 | 4 | TIMEOUT | an order was placed and is not finished: timeout, Ctrl-C / SIGTERM while waiting, or `accept_failed` for more than 3 minutes (`ORDER_ACCEPT_STALLED`); it may still finish, so do not order again. `emma microvm exec --timeout`: the command ran past it and was terminated (`details.killed`, `details.status`) |
-| 5 | OUTCOME_UNKNOWN | outcome unknown: an order may or may not have been placed (the error carries the idempotency key; replay with `--idempotency-key`), or the API gave no usable answer (5xx, 429, network, an unreadable body; `NO_USABLE_ANSWER` when nothing was written: retrying is safe; `emma microvm exec` also exits `NO_USABLE_ANSWER` when its connect got no answer or the microVM agent says nothing was started, which is not a claim that a retry is safe: see "Run a command in a microVM" in AGENTS.md); a failed `plan delete` or `preset delete` is `OUTCOME_UNKNOWN` with the id: check with `plan get` or `preset get`, and delete again (404 when it is done) |
-| 6 | AUTH | authentication or permission: no or wrong credentials, HTTP 401/403 |
+| 5 | OUTCOME_UNKNOWN | outcome unknown: an order may or may not have been placed (the error carries the idempotency key; replay with `--idempotency-key`), or the API gave no usable answer (5xx, 429, network, an unreadable body; `NO_USABLE_ANSWER` when nothing was written: retrying is safe; `emma microvm exec` also exits `NO_USABLE_ANSWER` when the microVM agent says nothing was started, which is not a claim that a retry is safe: see "Run a command in a microVM" in AGENTS.md); a failed `plan delete` or `preset delete` is `OUTCOME_UNKNOWN` with the id: check with `plan get` or `preset get`, and delete again (404 when it is done) |
+| 6 | AUTH | authentication or permission: no or wrong credentials, HTTP 401/403; or the project read answered 404 or gave no usable project group |
 | 7 | COMMAND_FAILED | `emma microvm exec`: the command ran and exited non-zero or by a signal (`details.exitCode`, `details.status`) |
 | 130 | INTERRUPTED | Ctrl-C (SIGINT) before anything was written: nothing was ordered (`INTERRUPTED`); `emma microvm exec`: the command was terminated in the microVM (`details.killed`); a second Ctrl-C or SIGTERM while it is being terminated ends the CLI at once, with no document and no `details.killed`: the command may still run |
 | 143 | INTERRUPTED | SIGTERM before anything was written: nothing was ordered (`INTERRUPTED`); `emma microvm exec`: the command was terminated in the microVM (`details.killed`); a second Ctrl-C or SIGTERM while it is being terminated ends the CLI at once, with no document and no `details.killed`: the command may still run |

@@ -109,7 +109,9 @@ func TestLogin_Validation(t *testing.T) {
 		{[]string{"--client-secret=x"}, "--client-id is required"},
 		{[]string{"--client-id=x", "--contour=qa", sec}, "want dev, staging or prod"},
 		{[]string{"--client-id=x", "--api-url", gw.URL(), "--project-group=nope", sec}, "not a UUID"},
+		{[]string{"--client-id=x", "--api-url", gw.URL(), "--project-group=" + uuid.Nil.String(), sec}, "not a project group UUID"},
 		{[]string{"--client-id=x", "--api-url", gw.URL(), "--project=nope", sec}, "--project \"nope\" is not a UUID"},
+		{[]string{"--client-id=x", "--api-url", gw.URL(), "--project=" + uuid.Nil.String(), sec}, "is not a UUID"},
 		{[]string{"--client-id=x", "--api-url", "ftp://x", sec}, "WithBaseURL"},
 		{[]string{"--client-id=x", "--client-secret=a", "--client-secret-stdin"}, "none of the others"},
 		{[]string{"--client-id=x", "--contour=dev", "--api-url=http://x", sec}, "none of the others"},
@@ -138,23 +140,20 @@ func TestLogin_BadCredentialsSaveNothing(t *testing.T) {
 	}
 }
 
-func TestLogin_ReloginKeepsContourAndGroup(t *testing.T) {
+func TestLogin_ReloginKeepsContour(t *testing.T) {
 	gw := testutil.NewGateway(t)
 	h := newHarness(t)
 	group := gw.ProjectGroupID.String()
 	h.writeConfig(&config.Config{CurrentContext: "dev", Contexts: []config.Context{
-		{Name: "dev", APIURL: gw.URL(), ClientID: "old", ClientSecret: "old", ProjectGroup: group},
+		{Name: "dev", APIURL: gw.URL(), ClientID: "old", ClientSecret: "old", ProjectGroup: uuid.NewString()},
 	}})
 	r := h.run("auth", "login", "--client-id", testutil.ClientID, "--client-secret", testutil.ClientSecret)
 	if r.code != 0 {
 		t.Fatalf("%d %s", r.code, r.err)
 	}
 	ctx := h.config().Context("dev")
-	if ctx.APIURL != gw.URL() || ctx.ProjectGroup != group || ctx.ClientID != testutil.ClientID {
+	if ctx.APIURL != gw.URL() || ctx.ProjectGroup != "" || ctx.ClientID != testutil.ClientID {
 		t.Errorf("context %+v", ctx)
-	}
-	if gw.ProjectCalls() != 0 {
-		t.Error("a pinned group was looked up")
 	}
 
 	// A login naming a contour replaces the api-url. The fake answers for
@@ -253,88 +252,6 @@ func TestWhoami_Formats(t *testing.T) {
 	}
 	if r := h.run("whoami", "-o", "name"); r.out != gw.ProjectID.String()+"\n" {
 		t.Errorf("name %q", r.out)
-	}
-}
-
-// An app granted several projects or the whole company: its token carries the
-// company and no project or level, and the gateway refuses it the project list.
-func claimlessGateway(t *testing.T) *testutil.Gateway {
-	gw := testutil.NewGateway(t)
-	gw.IssueToken(testutil.JWT(map[string]any{"companyGlobalId": gw.CompanyID.String()}))
-	gw.FailProjects(http.StatusForbidden)
-	return gw
-}
-
-func TestLogin_ClaimlessKeyNeedsProjectAndGroup(t *testing.T) {
-	gw := claimlessGateway(t)
-	project, group := uuid.New(), uuid.New()
-	login := []string{"auth", "login", "--api-url", gw.URL(), "--client-id", testutil.ClientID,
-		"--client-secret", testutil.ClientSecret}
-
-	h := newHarness(t)
-	for name, extra := range map[string][]string{
-		"neither":    nil,
-		"no group":   {"--project", project.String()},
-		"group only": {"--project-group", group.String()},
-	} {
-		r := h.run(append(login, extra...)...)
-		if r.code != exitcode.Usage || !strings.Contains(r.err, "emma config set project UUID") {
-			t.Errorf("%s: %d %s", name, r.code, r.err)
-		}
-	}
-	if _, err := os.Stat(h.cfgPath); err == nil {
-		t.Error("config written without a project")
-	}
-
-	r := h.run(append(login, "--project", project.String(), "--project-group", group.String(), "-o", "json")...)
-	if r.code != 0 {
-		t.Fatalf("%d %s", r.code, r.err)
-	}
-	m := decode(t, r.out)
-	want := map[string]any{"companyId": gw.CompanyID.String(), "projectGroupId": group.String(),
-		"projectId": project.String(), "permissionLevel": ""}
-	for k, v := range want {
-		if m[k] != v {
-			t.Errorf("json %s = %v, want %v", k, m[k], v)
-		}
-	}
-	if ctx := h.config().Context("default"); ctx.Project != project.String() || ctx.ProjectGroup != group.String() {
-		t.Errorf("context %+v", ctx)
-	}
-	if gw.ProjectCalls() != 0 {
-		t.Error("the project list was read for an app without a project")
-	}
-
-	// The environment picks another project over the file's.
-	other := uuid.New()
-	h.env = map[string]string{"EMMA_PROJECT_ID": other.String()}
-	if m := decode(t, h.run("whoami", "-o", "json").out); m["projectId"] != other.String() {
-		t.Errorf("env project: %v", m)
-	}
-
-	// Calls go to the chosen project.
-	gw.ProjectID, gw.ProjectGroupID = other, group
-	gw.On("GET", "{scope}/orders/"+testutil.OperateOrderID, testutil.Reply(200, "order-operate-completed.json"))
-	if r := h.run("order", "get", testutil.OperateOrderID, "-o", "json"); r.code != 0 {
-		t.Errorf("order get in the chosen project: %d %s", r.code, r.err)
-	}
-	if n := len(gw.Requests("GET", "{scope}/orders/"+testutil.OperateOrderID)); n != 1 {
-		t.Errorf("requests in the chosen project: %d, want 1", n)
-	}
-}
-
-func TestLogin_ClaimlessKeyFromTheEnvironment(t *testing.T) {
-	gw := claimlessGateway(t)
-	project, group := uuid.New(), uuid.New()
-	h := newHarness(t)
-	h.env = map[string]string{"EMMA_PROJECT_ID": project.String(), "EMMA_PROJECT_GROUP_ID": group.String()}
-	r := h.run("auth", "login", "--api-url", gw.URL(), "--client-id", testutil.ClientID,
-		"--client-secret", testutil.ClientSecret, "-o", "json")
-	if m := decode(t, r.out); r.code != 0 || m["projectId"] != project.String() || m["projectGroupId"] != group.String() {
-		t.Fatalf("%d %s %s", r.code, r.out, r.err)
-	}
-	if ctx := h.config().Context("default"); ctx.Project != "" || ctx.ProjectGroup != "" {
-		t.Errorf("the environment's project was saved: %+v", ctx)
 	}
 }
 
@@ -492,40 +409,7 @@ func TestConfigCommands(t *testing.T) {
 		t.Errorf("set on unknown: %d %s", r.code, r.err)
 	}
 
-	// The microVM key is read from stdin only and never printed.
-	if r := h.run("config", "set", "microvm-domain", testutil.MicroVMDomain); r.code != 0 {
-		t.Errorf("set microvm-domain: %d %s", r.code, r.err)
-	}
-	if r := h.run("config", "set", "microvm-domain", "https://x"); r.code != exitcode.Usage || !strings.Contains(r.err, "bare domain") {
-		t.Errorf("set bad microvm-domain: %d %s", r.code, r.err)
-	}
-	if r := h.run("config", "set", "microvm-api-key", testutil.MicroVMAPIKey); r.code != exitcode.Usage || !strings.Contains(r.err, "pass - and the key on stdin") {
-		t.Errorf("key as an argument: %d %s", r.code, r.err)
-	}
-	h.stdin = ""
-	if r := h.run("config", "set", "microvm-api-key", "-"); r.code != exitcode.Usage || !strings.Contains(r.err, "stdin is empty") {
-		t.Errorf("empty stdin: %d %s", r.code, r.err)
-	}
-	h.stdin = testutil.MicroVMAPIKey + "\n"
-	r = h.run("config", "set", "microvm-api-key", "-", "-o", "json")
-	if m := decode(t, r.out); r.code != 0 || m["microvm-api-key"] != "REDACTED" || m["microvm-domain"] != testutil.MicroVMDomain {
-		t.Errorf("set microvm-api-key: %d %s %s", r.code, r.out, r.err)
-	}
-	if ctx := h.config().Context("dev"); ctx.MicroVMAPIKey != testutil.MicroVMAPIKey || ctx.MicroVMDomain != testutil.MicroVMDomain {
-		t.Errorf("after microVM set: %+v", ctx)
-	}
-	// On a terminal the key is typed without echo.
-	h.tty, h.password, h.stdin = true, "typed-key", ""
-	if r := h.run("config", "set", "microvm-api-key", "-"); r.code != 0 || h.config().Context("dev").MicroVMAPIKey != "typed-key" || strings.Contains(r.out+r.err, "typed-key") {
-		t.Errorf("set microvm-api-key on a terminal: %d %s %s", r.code, r.out, r.err)
-	}
-	h.tty, h.password = false, ""
-	for _, f := range []string{"table", "json", "yaml"} {
-		if r := h.run("config", "view", "-o", f); strings.Contains(r.out, testutil.MicroVMAPIKey) || !strings.Contains(r.out, "REDACTED") {
-			t.Errorf("view -o %s leaks the microVM key: %s", f, r.out)
-		}
-	}
-	if r := h.run("config", "set", "microvm-key", "x"); r.code != exitcode.Usage || !strings.Contains(r.err, "microvm-domain, microvm-api-key") {
+	if r := h.run("config", "set", "colour", "x"); r.code != exitcode.Usage || !strings.Contains(r.err, "want one of contour, api-url, project-group, project\n") {
 		t.Errorf("unknown key: %d %s", r.code, r.err)
 	}
 

@@ -80,12 +80,6 @@ type execRun struct {
 
 // start runs Exec in the background.
 func (h *execHarness) start(ctx context.Context, opts microvm.ExecOptions) *execRun {
-	token := testutil.MicroVMAccessToken
-	return h.startOn(ctx, &microvm.MicroVM{MicroVMID: testutil.MicroVMID, EnvdAccessToken: &token}, opts)
-}
-
-// startOn runs Exec on sb in the background.
-func (h *execHarness) startOn(ctx context.Context, sb *microvm.MicroVM, opts microvm.ExecOptions) *execRun {
 	r := &execRun{done: make(chan struct{})}
 	out := io.Writer(&r.out)
 	if h.out != nil {
@@ -93,7 +87,7 @@ func (h *execHarness) startOn(ctx context.Context, sb *microvm.MicroVM, opts mic
 	}
 	go func() {
 		defer close(r.done)
-		r.res, r.err = h.c.Exec(ctx, sb, "make", nil, out, out, opts)
+		r.res, r.err = h.c.Exec(ctx, "make", nil, out, out, opts)
 	}()
 	if h.started != nil {
 		// A held command runs in the agent before the test moves the clock:
@@ -177,127 +171,35 @@ func (h *execHarness) retryTick(t *testing.T, n int) {
 	eventually(t, func() bool { return len(h.rt.Refreshes()) >= n }, "the retry")
 }
 
-func TestConnect_SendsTheLease(t *testing.T) {
-	c, rt := newClient(t)
-	for _, l := range []time.Duration{lease, 0} {
-		if _, err := c.Connect(context.Background(), testutil.MicroVMID, l); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := rt.ConnectBodies(); len(got) != 2 || got[0] != `{"timeout":120}` || got[1] != `{"timeout":300}` {
-		t.Errorf("connect bodies %q", got)
-	}
-}
-
-// A runtime that refuses the lifetime in the body still connects, with its
-// default lifetime, and says so.
-func TestConnect_LeaseRefusedRetriesWithoutBody(t *testing.T) {
-	c, rt := newClient(t)
-	var warns []string
-	c.Warn = func(msg string) { warns = append(warns, msg) }
-	rt.OnConnect(func(w http.ResponseWriter, r *http.Request) {
-		if r.ContentLength > 0 {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"code":400,"message":"timeout out of range"}`))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"sandboxID":"` + testutil.MicroVMID + `","envdAccessToken":"t"}`))
-	})
-	vm, err := c.Connect(context.Background(), testutil.MicroVMID, lease)
-	if err != nil || vm.MicroVMID != testutil.MicroVMID {
-		t.Fatalf("vm %+v, err %v", vm, err)
-	}
-	if got := rt.ConnectBodies(); len(got) != 2 || got[0] != `{"timeout":120}` || got[1] != "" {
-		t.Errorf("connect bodies %q", got)
-	}
-	if len(warns) != 1 || !strings.Contains(warns[0], "refused a microVM lifetime of 120 s (") || !strings.Contains(warns[0], "timeout out of range") ||
-		!strings.Contains(warns[0], "extends it by the runtime's default lifetime, 300 s") {
-		t.Errorf("warnings %q", warns)
-	}
-
-	// A 400 without a body is the runtime's answer, not retried.
-	rt.OnConnect(status(http.StatusBadRequest))
-	if _, err := c.Connect(context.Background(), testutil.MicroVMID, lease); err == nil {
-		t.Error("a 400 to the retry is an error")
-	}
-	if got := len(rt.ConnectBodies()); got != 4 {
-		t.Errorf("%d connect calls, want 4: one retry per connect", got)
-	}
-	if len(warns) != 1 {
-		t.Errorf("warnings %q: a refused retry is the error, not a warning", warns)
-	}
-}
-
-// A lifetime the runtime refused at the connect leaves the runtime's default,
-// 300 s: the refreshes ask for it, from half of it after the connect, and
-// are retried until it runs out.
-func TestExec_RefusedConnectLifetimeKeepsTheDefault(t *testing.T) {
+// Without a lifetime of its own the microVM has the default, 300 s: the first
+// refresh comes half of it after the admission, and refreshes that fail are
+// retried until it runs out.
+func TestExec_DefaultLifetime(t *testing.T) {
 	h := newExecHarness(t)
-	h.rt.OnConnect(func(w http.ResponseWriter, r *http.Request) {
-		if r.ContentLength > 0 {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"code":400,"message":"timeout out of range"}`))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"sandboxID":"` + testutil.MicroVMID + `","envdAccessToken":"` + testutil.MicroVMAccessToken + `"}`))
-	})
 	h.rt.OnRefresh(status(http.StatusInternalServerError))
-	vm, err := h.c.Connect(context.Background(), testutil.MicroVMID, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
 	h.hold()
-	r := h.startOn(context.Background(), vm, microvm.ExecOptions{Lease: time.Hour})
+	r := h.start(context.Background(), microvm.ExecOptions{})
 	h.fc.AwaitTimer(t, 150*time.Second)
 	h.fc.Advance(150 * time.Second)
-	// Retried every 15 s until 300 s after the connect, then at the cadence.
+	// Retried every 15 s until 300 s after the admission, then at the cadence.
 	// Each refresh makes two 15 s timers: its give-up, then, once answered,
 	// the retry.
 	for i := 1; i <= 10; i++ {
-		h.fc.AwaitCreated(t, 15*time.Second, 2*i)
-		h.fc.Advance(15 * time.Second)
+		h.fc.AwaitCreated(t, retry, 2*i)
+		h.fc.Advance(retry)
 	}
 	h.fc.AwaitCreated(t, 150*time.Second, 2)
 	h.rt.Push(end(0, true, "exit status 0"))
 	if _, err := r.wait(t, h); err != nil {
 		t.Fatal(err)
 	}
-	got := h.rt.Refreshes()
-	if len(got) != 11 {
-		t.Fatalf("%d refreshes, want 11 (at 150 s, then every 15 s to 300 s)", len(got))
-	}
-	for _, rf := range got {
-		if rf.Duration != 300 {
-			t.Errorf("refresh asked for %d s, want the default 300 s", rf.Duration)
-		}
-	}
-}
-
-// The lifetime a connect gave wins over the one Exec is given.
-func TestExec_ConnectLifetimeWins(t *testing.T) {
-	h := newExecHarness(t)
-	vm, err := h.c.Connect(context.Background(), testutil.MicroVMID, lease)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.hold()
-	r := h.startOn(context.Background(), vm, microvm.ExecOptions{})
-	h.fc.AwaitTimer(t, cadence)
-	h.fc.Advance(cadence)
-	eventually(t, func() bool { return len(h.rt.Refreshes()) == 1 }, "the refresh")
-	h.rt.Push(end(0, true, "exit status 0"))
-	if _, err := r.wait(t, h); err != nil {
-		t.Fatal(err)
-	}
-	if got := h.rt.Refreshes(); got[0].Duration != int(lease/time.Second) {
-		t.Errorf("refresh asked for %d s, want the connect's %v", got[0].Duration, lease)
+	if got := len(h.rt.Refreshes()); got != 11 {
+		t.Fatalf("%d refreshes, want 11 (at 150 s, then every 15 s to 300 s)", got)
 	}
 }
 
 // While the command runs, the CLI extends the lease every half lease, from
-// the first event on, with the API key; it stops at the end.
+// the first event on; it stops at the end.
 func TestExec_RefreshesWhileRunning(t *testing.T) {
 	h := newExecHarness(t)
 	h.hold()
@@ -305,7 +207,7 @@ func TestExec_RefreshesWhileRunning(t *testing.T) {
 	h.tick(t, 1)
 	h.tick(t, 2)
 	refs := h.rt.Refreshes()
-	if refs[0].Duration != 120 || refs[0].Key != testutil.MicroVMAPIKey || refs[1].At.Sub(refs[0].At) != cadence {
+	if refs[0].Body != "" || refs[1].At.Sub(refs[0].At) != cadence {
 		t.Errorf("refreshes %+v", refs)
 	}
 	h.rt.Push(end(0, true, "exit status 0"))
@@ -456,14 +358,14 @@ func TestExec_NoRefreshDuringAKill(t *testing.T) {
 func TestExec_PausedMidRun(t *testing.T) {
 	h := newExecHarness(t)
 	h.hold()
-	h.rt.OnRefresh(status(http.StatusConflict))
+	h.rt.OnRefresh(testutil.PausedOrTimeUp)
 	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
 	h.tick(t, 1)
 	eventually(t, func() bool { return len(h.warnings()) == 1 }, "the warning")
 	h.rt.Break(connect.NewError(connect.CodeUnavailable, errors.New("paused")))
 	_, err := r.wait(t, h)
 	var se *microvm.StreamError
-	if !errors.As(err, &se) || se.Lease == nil || !strings.Contains(se.Lease.Error(), "409") {
+	if !errors.As(err, &se) || se.Lease == nil || !strings.Contains(se.Lease.Error(), "422") {
 		t.Fatalf("%T %v", err, err)
 	}
 
@@ -477,20 +379,45 @@ func TestExec_PausedMidRun(t *testing.T) {
 	}
 }
 
-// Two refreshes in a row that say the microVM is not running end the wait,
-// without a signal: the outcome is unknown.
+// A connection cut while the command runs, as at the gateway's limit for a
+// stream, leaves the outcome unknown.
+func TestExec_ConnectionCutMidRun(t *testing.T) {
+	h := newExecHarness(t)
+	h.hold()
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
+	h.rt.Push(testutil.Run([]byte("part"), nil, 0)[1])
+	h.fc.AwaitCreated(t, silence, 2) // the keepalive and the output are taken
+	h.rt.Break(http.ErrAbortHandler)
+	_, err := r.wait(t, h)
+	if !errors.As(err, new(*microvm.StreamError)) || r.out.String() != "part" || len(h.rt.Signals()) != 0 {
+		t.Fatalf("%T %v, output %q, signals %v", err, err, r.out.String(), h.rt.Signals())
+	}
+}
+
+// Refreshes that say the microVM is not running end the wait, without a
+// signal: two in a row when it is gone, and once its lifetime is over when it
+// is not runnable, as the command may run on until then.
 func TestExec_WatchdogAbandonsANotRunningVM(t *testing.T) {
-	for _, code := range []int{http.StatusNotFound, http.StatusConflict} {
+	for _, tc := range []struct {
+		name      string
+		h         http.HandlerFunc
+		refreshes int
+	}{
+		{"gone", testutil.SandboxNotFound, 2},
+		{"not runnable", testutil.PausedOrTimeUp, 5}, // at 60, 75, 90, 105 and 120 s
+	} {
 		h := newExecHarness(t)
 		h.hold()
-		h.rt.OnRefresh(status(code))
+		h.rt.OnRefresh(tc.h)
 		r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
 		h.tick(t, 1)
-		h.retryTick(t, 2)
+		for n := 2; n <= tc.refreshes; n++ {
+			h.retryTick(t, n)
+		}
 		_, err := r.wait(t, h)
 		var se *microvm.StreamError
-		if !errors.As(err, &se) || se.Lease == nil || len(h.rt.Signals()) != 0 {
-			t.Fatalf("%d: %T %v, signals %v", code, err, err, h.rt.Signals())
+		if !errors.As(err, &se) || se.Lease == nil || len(h.rt.Signals()) != 0 || len(h.rt.Refreshes()) != tc.refreshes {
+			t.Fatalf("%s: %T %v, signals %v, %d refreshes", tc.name, err, err, h.rt.Signals(), len(h.rt.Refreshes()))
 		}
 	}
 }
@@ -763,35 +690,12 @@ func TestExec_KillNotConfirmed(t *testing.T) {
 	}
 }
 
-// A signal the agent refuses is not a signal sent: after both fail, the
-// command may still run.
-func TestExec_SignalSendFails(t *testing.T) {
-	h := newExecHarness(t)
-	h.hold()
-	h.rt.FailSignals(connect.NewError(connect.CodeUnavailable, errors.New("agent busy")))
-	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
-	h.fc.AwaitTimer(t, time.Second)
-	h.fc.Advance(time.Second)
-	h.fc.AwaitTimer(t, microvm.KillGrace)
-	h.fc.Advance(microvm.KillGrace)
-	h.fc.AwaitTimer(t, microvm.KillConfirm)
-	h.fc.Advance(microvm.KillConfirm)
-	_, err := r.wait(t, h)
-	var unkilled *microvm.UnkilledError
-	if !errors.As(err, &unkilled) || unkilled.Signalled || !strings.Contains(err.Error(), "agent busy") {
-		t.Fatalf("%T %v", err, err)
-	}
-	if got := len(h.rt.Signals()); got != 2 {
-		t.Errorf("%d signals", got)
-	}
-}
-
-// A command that ended by itself just as the signal went out (the agent
-// answers NotFound) keeps its own result.
+// A command that ended by itself just as the signal went out (404: the agent
+// has no such process) keeps its own result.
 func TestExec_SignalAfterNaturalEnd(t *testing.T) {
 	h := newExecHarness(t)
 	h.hold()
-	h.rt.FailSignals(connect.NewError(connect.CodeNotFound, errors.New("process not found")))
+	h.rt.FailSignals(testutil.ProxyFailure(http.StatusNotFound))
 	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
 	h.fc.AwaitTimer(t, time.Second)
 	h.fc.Advance(time.Second)
@@ -800,6 +704,82 @@ func TestExec_SignalAfterNaturalEnd(t *testing.T) {
 	res, err := r.wait(t, h)
 	if err != nil || res.ExitCode != 0 {
 		t.Fatalf("res %+v, err %v", res, err)
+	}
+}
+
+// A command that ended by a signal while the CLI was ending it was killed by
+// the CLI, also when the CLI got no confirmation of its signal. One that exited
+// by itself then keeps its own result, and so does one the CLI never signalled
+// or whose SIGTERM found no process.
+func TestExec_EndAfterAnUnconfirmedSignal(t *testing.T) {
+	bySignal, byItself := end(-1, false, "signal: terminated"), end(0, true, "exit status 0")
+	badGateway, noProcess := testutil.ProxyFailure(http.StatusBadGateway), testutil.ForwardedRefusal(http.StatusNotFound)
+	for _, tc := range []struct {
+		name   string
+		answer http.HandlerFunc // to SIGTERM
+		kill   http.HandlerFunc // to SIGKILL, when the end comes only after it
+		reason microvm.KillReason
+		end    *process.ProcessEvent
+		killed bool
+	}{
+		{"timeout, 502, by signal", badGateway, nil, microvm.KilledByTimeout, bySignal, true},
+		{"cancel, 502, by signal", badGateway, nil, microvm.KilledByCancel, bySignal, true},
+		{"timeout, connection cut, by signal", testutil.CutConnection, nil, microvm.KilledByTimeout, bySignal, true},
+		{"cancel, connection cut, by signal", testutil.CutConnection, nil, microvm.KilledByCancel, bySignal, true},
+		{"timeout, 422, by signal", testutil.PausedOrTimeUp, nil, microvm.KilledByTimeout, bySignal, true},
+		{"404 to SIGTERM, by signal", noProcess, nil, microvm.KilledByTimeout, bySignal, false},
+		{"gateway's own 404 to SIGTERM, SIGKILL cut, by signal", testutil.SandboxNotFound, testutil.CutConnection, microvm.KilledByTimeout, bySignal, true},
+		{"502 to SIGTERM, 404 to SIGKILL, by signal", badGateway, noProcess, microvm.KilledByTimeout, bySignal, true},
+		{"timeout, 502, by itself", badGateway, nil, microvm.KilledByTimeout, byItself, false},
+		{"no kill, by signal", nil, nil, 0, bySignal, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newExecHarness(t)
+			h.hold()
+			h.rt.FailSignals(tc.answer)
+			if tc.kill != nil {
+				h.rt.FailSignals(func(w http.ResponseWriter, r *http.Request) {
+					if len(h.rt.Signals()) == 1 {
+						tc.answer(w, r)
+					} else {
+						tc.kill(w, r)
+					}
+				})
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r := h.start(ctx, microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+			h.fc.AwaitTimer(t, time.Second)
+			signals := 1
+			switch tc.reason {
+			case microvm.KilledByTimeout:
+				h.fc.Advance(time.Second)
+			case microvm.KilledByCancel:
+				cancel()
+			default:
+				signals = 0
+			}
+			eventually(t, func() bool { return len(h.rt.Signals()) == signals }, "SIGTERM")
+			if tc.kill != nil {
+				h.fc.AwaitTimer(t, microvm.KillGrace)
+				h.fc.Advance(microvm.KillGrace)
+				eventually(t, func() bool { return len(h.rt.Signals()) == 2 }, "SIGKILL")
+			}
+			h.rt.Push(tc.end)
+			res, err := r.wait(t, h)
+			var killed *microvm.KilledError
+			if errors.As(err, &killed) {
+				res = killed.Result
+			} else if err != nil {
+				t.Fatalf("%T %v", err, err)
+			}
+			if (killed != nil) != tc.killed || tc.killed && killed.Reason != tc.reason {
+				t.Errorf("%T %v, want killed %v for reason %d", err, err, tc.killed, tc.reason)
+			}
+			if want := tc.end.GetEnd(); res.ExitCode != int(want.GetExitCode()) || res.Exited != want.GetExited() {
+				t.Errorf("result %+v, want %v", res, want)
+			}
+		})
 	}
 }
 
@@ -828,20 +808,55 @@ func TestExec_FirstKillReasonWins(t *testing.T) {
 	}
 }
 
-// After the runtime said the microVM is not running, a kill sends no signal:
+// notRunning lets the lifetime of a held command run out on refreshes refused
+// as not runnable, with the last one unanswered: the next kill finds a microVM
+// that is not running. It returns the run at the end of the lifetime.
+func (h *execHarness) notRunning(t *testing.T, opts microvm.ExecOptions) *execRun {
+	t.Helper()
+	h.hold()
+	h.rt.OnRefresh(func(w http.ResponseWriter, r *http.Request) {
+		if len(h.rt.Refreshes()) == 5 {
+			<-r.Context().Done()
+			return
+		}
+		testutil.PausedOrTimeUp(w, r)
+	})
+	r := h.start(context.Background(), opts)
+	h.tick(t, 1)
+	for n := 2; n <= 5; n++ { // at 75, 90, 105 and 120 s
+		h.retryTick(t, n)
+	}
+	return r
+}
+
+// Once the runtime said the microVM is not running, a kill sends no signal:
 // the command may still run when the microVM resumes.
 func TestExec_NotRunningIsNotSignalled(t *testing.T) {
 	h := newExecHarness(t)
-	h.hold()
-	h.rt.OnRefresh(status(http.StatusConflict))
-	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: 90 * time.Second})
-	h.tick(t, 1)
-	eventually(t, func() bool { return len(h.warnings()) == 1 }, "the warning")
-	h.fc.Advance(30 * time.Second)
+	r := h.notRunning(t, microvm.ExecOptions{Lease: lease, Timeout: lease + retry/2})
+	h.fc.Advance(retry / 2)
 	_, err := r.wait(t, h)
 	var unkilled *microvm.UnkilledError
 	if !errors.As(err, &unkilled) || unkilled.Signalled || !strings.Contains(err.Error(), "paused") || len(h.rt.Signals()) != 0 {
 		t.Fatalf("%T %v, signals %v", err, err, h.rt.Signals())
+	}
+}
+
+// One refusal does not show that the command stopped: a kill after it is
+// signalled.
+func TestExec_KillAfterOneRefusalIsSignalled(t *testing.T) {
+	for _, refusal := range []http.HandlerFunc{testutil.SandboxNotFound, testutil.PausedOrTimeUp} {
+		h := newExecHarness(t)
+		h.hold()
+		h.rt.OnRefresh(refusal)
+		r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: cadence + retry/2})
+		h.tick(t, 1)
+		eventually(t, func() bool { return len(h.warnings()) == 1 }, "the warning")
+		h.fc.Advance(retry / 2)
+		_, err := r.wait(t, h)
+		if !errors.As(err, new(*microvm.KilledError)) || len(h.rt.Signals()) != 1 {
+			t.Fatalf("%T %v, signals %v", err, err, h.rt.Signals())
+		}
 	}
 }
 
@@ -965,7 +980,7 @@ func TestExec_HungRefreshIsRetriedBeforeTheDeadline(t *testing.T) {
 }
 
 // Refreshes that keep failing are tried every retry interval until the
-// lifetime of the last granted extension (here the connect's, 120 s) ends,
+// lifetime of the last granted extension (here the admission's, 120 s) ends,
 // then every half lease; the warning is given once, not per retry.
 func TestExec_RefreshFailuresUntilTheDeadline(t *testing.T) {
 	h := newExecHarness(t)
@@ -999,7 +1014,8 @@ func TestExec_RefreshFailuresUntilTheDeadline(t *testing.T) {
 
 // An agent that does not answer a signal does not stretch the kill: each
 // wait starts before its signal is sent and bounds it, so the kill ends
-// within --timeout + KillGrace + KillConfirm, inside the agent's deadline.
+// within --timeout + KillGrace + KillConfirm, inside the agent's deadline. The
+// signals may have reached the command.
 func TestExec_BlockedSignalFitsTheKillBudget(t *testing.T) {
 	grace, confirm := microvm.KillGrace, microvm.KillConfirm
 	microvm.KillGrace, microvm.KillConfirm = 300*time.Millisecond, 200*time.Millisecond
@@ -1047,7 +1063,30 @@ func TestExec_BlockedSignalFitsTheKillBudget(t *testing.T) {
 	}
 	_, err := r.wait(t, h)
 	var ue *microvm.UnkilledError
-	if !errors.As(err, &ue) || ue.Signalled {
+	if !errors.As(err, &ue) || !ue.Signalled {
+		t.Fatalf("%T %v", err, err)
+	}
+}
+
+// A signal that got no answer in time may have ended the command: an end
+// after it is the kill's, not the command's own.
+func TestExec_EndAfterAnUnansweredSignalIsKilled(t *testing.T) {
+	grace := microvm.KillGrace
+	microvm.KillGrace = 100 * time.Millisecond
+	t.Cleanup(func() { microvm.KillGrace = grace })
+	h := newExecHarness(t)
+	h.hold()
+	h.rt.Ignore(process.Signal_SIGNAL_SIGTERM)
+	h.rt.OnSignal(func(ctx context.Context, _ process.Signal) {
+		<-ctx.Done()
+		h.rt.Push(end(143, true, "exit status 143"))
+	})
+	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease, Timeout: time.Second})
+	h.fc.AwaitTimer(t, time.Second)
+	h.fc.Advance(time.Second)
+	_, err := r.wait(t, h)
+	var killed *microvm.KilledError
+	if !errors.As(err, &killed) || killed.Reason != microvm.KilledByTimeout || killed.Result.ExitCode != 143 {
 		t.Fatalf("%T %v", err, err)
 	}
 }
@@ -1066,7 +1105,6 @@ func (w failingWriter) Write([]byte) (int, error) {
 // error names the write error and how the kill went. A broken pipe is the
 // reader gone, and only returns its error.
 func TestExec_WriteErrorKills(t *testing.T) {
-	noSuchProcess := connect.NewError(connect.CodeNotFound, errors.New("process not found"))
 	for _, tc := range []struct {
 		name string
 		// arrange sets up the runtime; then the test moves the clock by advance
@@ -1084,7 +1122,7 @@ func TestExec_WriteErrorKills(t *testing.T) {
 			rt.Ignore(process.Signal_SIGNAL_SIGTERM, process.Signal_SIGNAL_SIGKILL)
 		}, []time.Duration{microvm.KillGrace, microvm.KillConfirm}, nil,
 			func(err error) bool { return errors.As(err, new(*microvm.UnkilledError)) }, 2},
-		{"ended by itself", func(rt *testutil.MicroVMRuntime) { rt.FailSignals(noSuchProcess) }, nil, end(0, true, "exit status 0"),
+		{"ended by itself", func(rt *testutil.MicroVMRuntime) { rt.FailSignals(testutil.ProxyFailure(http.StatusNotFound)) }, nil, end(0, true, "exit status 0"),
 			func(err error) bool { return err == nil }, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1142,11 +1180,7 @@ func TestExec_WriteErrorKills(t *testing.T) {
 func TestExec_WriteErrorOnANotRunningVM(t *testing.T) {
 	h := newExecHarness(t)
 	h.out = failingWriter{syscall.ENOSPC, new(atomic.Int32)}
-	h.hold()
-	h.rt.OnRefresh(status(http.StatusConflict))
-	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
-	h.tick(t, 1)
-	eventually(t, func() bool { return len(h.warnings()) == 1 }, "the warning")
+	r := h.notRunning(t, microvm.ExecOptions{Lease: lease})
 	h.rt.Push(testutil.Run([]byte("late"), nil, 0)[1])
 	_, err := r.wait(t, h)
 	var oe *microvm.OutputError
@@ -1160,7 +1194,7 @@ func TestExec_WriteErrorOnANotRunningVM(t *testing.T) {
 }
 
 // A granted refresh moves the deadline of the retries: a failure after it is
-// tried again soon, though the lifetime the connect gave has run out.
+// tried again soon, though the lifetime the admission gave has run out.
 func TestExec_GrantedRefreshMovesTheRetryDeadline(t *testing.T) {
 	h := newExecHarness(t)
 	h.hold()
@@ -1171,7 +1205,7 @@ func TestExec_GrantedRefreshMovesTheRetryDeadline(t *testing.T) {
 	h.rt.OnRefresh(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(<-answers) })
 	r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
 	h.tick(t, 1)
-	h.tick(t, 2) // sent a lease after the connect: its lifetime is over
+	h.tick(t, 2) // sent a lease after the admission: its lifetime is over
 	h.fc.AwaitCreated(t, retry, 3)
 	h.fc.Advance(retry)
 	eventually(t, func() bool { return len(h.rt.Refreshes()) == 3 }, "the retry")
@@ -1185,9 +1219,9 @@ func TestExec_GrantedRefreshMovesTheRetryDeadline(t *testing.T) {
 	}
 }
 
-// The connect is the first extension: the first refresh is due a half lease
+// The admission is the first extension: the first refresh is due a half lease
 // after it, and sent at once when the agent's first event comes later.
-func TestExec_FirstRefreshCountsFromTheConnect(t *testing.T) {
+func TestExec_FirstRefreshCountsFromTheAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		wait, due time.Duration
@@ -1197,13 +1231,12 @@ func TestExec_FirstRefreshCountsFromTheConnect(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newExecHarness(t)
-			sb, err := h.c.Connect(context.Background(), testutil.MicroVMID, lease)
-			if err != nil {
-				t.Fatal(err)
-			}
-			h.fc.Advance(tc.wait)
+			h.rt.OnAdmission(func(w http.ResponseWriter, _ *http.Request) {
+				h.fc.Advance(tc.wait)
+				w.WriteHeader(http.StatusNoContent)
+			})
 			h.hold()
-			r := h.startOn(context.Background(), sb, microvm.ExecOptions{Lease: lease})
+			r := h.start(context.Background(), microvm.ExecOptions{Lease: lease})
 			if tc.due == 0 {
 				// No clock advance: only a refresh sent at once reaches the runtime.
 				eventually(t, func() bool { return len(h.rt.Refreshes()) == 1 }, "the refresh at once")

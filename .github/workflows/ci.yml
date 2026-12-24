@@ -14,7 +14,7 @@ jobs:
     name: tidy · build · vet · test
     # Linux only: the binaries are cross-compiled for every OS by goreleaser;
     # macOS and Windows runners added little and stalled in the queue.
-    runs-on: ubuntu-latest
+    runs-on: kubernetes-community-runner
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -34,7 +34,7 @@ jobs:
 
   release-config:
     name: goreleaser check
-    runs-on: ubuntu-latest
+    runs-on: kubernetes-community-runner
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
@@ -45,7 +45,7 @@ jobs:
 
   lint:
     name: golangci-lint
-    runs-on: ubuntu-latest
+    runs-on: kubernetes-community-runner
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -61,7 +61,7 @@ jobs:
 
   supply-chain:
     name: actionlint · pins · govulncheck
-    runs-on: ubuntu-latest
+    runs-on: kubernetes-community-runner
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

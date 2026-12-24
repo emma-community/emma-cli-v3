@@ -60,7 +60,7 @@ func TestRun_TheStreamWaitsForABusyReader(t *testing.T) {
 	}))
 	c := &Client{}
 	r := &run{
-		c: c, stdout: w, stderr: w, warns: newWarner(c), lease: newLeaseKeeper(c, c.warn, "vm", time.Hour, time.Now()),
+		c: c, stdout: w, stderr: w, warns: newWarner(c), lease: newLeaseKeeper(c, c.warn, time.Hour, time.Now()),
 		items: make(chan item), written: make(chan error, 1), quit: make(chan struct{}), cancel: func() {},
 	}
 	defer r.close()
@@ -102,7 +102,7 @@ func TestRun_ABusyReaderIsNotSilence(t *testing.T) {
 	}))
 	c := &Client{}
 	r := &run{
-		c: c, stdout: w, stderr: w, warns: newWarner(c), lease: newLeaseKeeper(c, c.warn, "vm", time.Hour, time.Now()),
+		c: c, stdout: w, stderr: w, warns: newWarner(c), lease: newLeaseKeeper(c, c.warn, time.Hour, time.Now()),
 		items: make(chan item), written: make(chan error, 1), quit: make(chan struct{}), cancel: func() {},
 	}
 	defer r.close()
@@ -128,7 +128,7 @@ func TestRun_ABusyReaderIsNotSilence(t *testing.T) {
 func TestRun_AReaderGivenUpOnIsNotWaitedForAgain(t *testing.T) {
 	c := &Client{}
 	r := &run{
-		c: c, warns: newWarner(c), lease: newLeaseKeeper(c, c.warn, "vm", time.Hour, time.Now()),
+		c: c, warns: newWarner(c), lease: newLeaseKeeper(c, c.warn, time.Hour, time.Now()),
 		items: make(chan item), written: make(chan error, 1), quit: make(chan struct{}), cancel: func() {},
 		kill: &kill{reason: KilledByTimeout}, writing: true, writeErr: errBehind,
 	}
