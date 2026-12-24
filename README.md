@@ -104,8 +104,9 @@ group with the context, and later commands use it without reading it; login
 fails when it is not the project's group. A login without the flag drops the
 group the context had, and the environment's value is never saved. A failed
 login leaves the config file unchanged. A login warns on stderr when
-`EMMA_PROJECT_GROUP_ID` is not the group it read, or `EMMA_PROJECT_ID` not the
-`--project` it checked, since later commands use the variables.
+`EMMA_PROJECT_GROUP_ID` is not the group it read, or when `EMMA_PROJECT_ID`
+would make later commands fail or act in another project than the `--project`
+it checked.
 
 A service app granted several projects, or the whole company, has no project
 of its own: name the project it acts in with `--project` and that project's
@@ -155,7 +156,8 @@ With both credential variables set, no config file is needed at all.
 not read `EMMA_API_URL` (the URL comes from `--api-url`, `--contour` or the
 context), and it reads the group from the API instead of using
 `EMMA_PROJECT_GROUP_ID` (without `--project-group`, a value that is not a UUID
-still fails it).
+still fails it). In the same way `--project` wins over `EMMA_PROJECT_ID`, whose
+value then only causes a warning.
 
 ## Commands
 

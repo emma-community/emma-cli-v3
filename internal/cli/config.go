@@ -21,8 +21,8 @@ func (a *App) configCmd() *cobra.Command {
 		Long: `Show and edit the contexts in the config file (--config, else $` + config.EnvConfig + `,
 else ~/.emma/v3/config.yaml). Client secrets are never printed.
 
-EMMA_CLIENT_ID, EMMA_CLIENT_SECRET, EMMA_API_URL and EMMA_PROJECT_GROUP_ID
-win over the selected context, field by field.`,
+EMMA_CLIENT_ID, EMMA_CLIENT_SECRET, EMMA_API_URL, EMMA_PROJECT_GROUP_ID and
+EMMA_PROJECT_ID win over the selected context, field by field.`,
 	}
 	cmd.AddCommand(a.configViewCmd(), a.getContextsCmd(), a.useContextCmd(), a.configSetCmd())
 	return cmd

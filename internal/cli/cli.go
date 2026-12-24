@@ -131,8 +131,8 @@ func classify(ctx context.Context, err error) error {
 		return &exitcode.NoAnswerError{Err: err}
 	case errors.Is(err, emma.ErrProjectRequired):
 		return exitcode.Usagef("%v; a service app without a project of its own needs both "+
-			"its project (--project at login, `emma config set project UUID`, or %s) and that project's group "+
-			"(--project-group at login, `emma config set project-group UUID`, or %s)",
+			"its project (--project at login, `emma config set project UUID` after it, or %s) and that project's group "+
+			"(--project-group at login, `emma config set project-group UUID` after it, or %s)",
 			err, emma.EnvProjectID, emma.EnvProjectGroupID)
 	}
 	return err

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -388,7 +389,7 @@ func TestConfigCommands(t *testing.T) {
 	if ctx.ProjectGroup != g || ctx.Project != p || ctx.Contour != "staging" || ctx.APIURL != gw.URL() {
 		t.Errorf("after set: %+v", ctx)
 	}
-	if r := h.run("config", "get-contexts"); !strings.Contains(r.out, "PROJECT") || !strings.Contains(r.out, p) {
+	if r := h.run("config", "get-contexts"); !regexp.MustCompile(`PROJECT-GROUP +PROJECT *\n`).MatchString(r.out) || !strings.Contains(r.out, p) {
 		t.Errorf("get-contexts lacks the project: %s", r.out)
 	}
 	r = h.run("config", "set", "project-group", "", "-o", "json")

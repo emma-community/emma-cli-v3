@@ -432,17 +432,26 @@ func TestLogin_ProjectDoesNotOutliveLogin(t *testing.T) {
 }
 
 // TestLogin_WarnsOfAnotherEnvProject: later commands let the variable win over
-// the project login checked, so login says when the two differ.
+// the project login checked, so login says when the two differ. A token that
+// names its project ignores another one, but a malformed value fails it too.
 func TestLogin_WarnsOfAnotherEnvProject(t *testing.T) {
 	other := uuid.NewString()
-	for _, c := range []struct{ name, env, warns string }{
-		{"unset", "", ""},
-		{"the same", testutil.ProjectID.String(), ""},
-		{"another", other, "later commands use " + emma.EnvProjectID},
-		{"not a UUID", "nope", "later commands fail until " + emma.EnvProjectID},
+	claimless, own := claimlessGateway, testutil.NewGateway
+	fails := "later commands fail until " + emma.EnvProjectID
+	for _, c := range []struct {
+		name, env, warns string
+		gateway          func(testing.TB) *testutil.Gateway
+	}{
+		{"unset", "", "", claimless},
+		{"the same", testutil.ProjectID.String(), "", claimless},
+		{"another", other, "later commands use " + emma.EnvProjectID, claimless},
+		{"not a UUID", "nope", fails, claimless},
+		{"another, for an app with its own project", other, "", own},
+		{"not a UUID, for an app with its own project", "nope", fails, own},
+		{"the nil UUID, for an app with its own project", uuid.Nil.String(), fails, own},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			gw := claimlessGateway(t)
+			gw := c.gateway(t)
 			h := newHarness(t)
 			t.Setenv(emma.EnvProjectID, c.env)
 			h.env[emma.EnvProjectID] = c.env
@@ -484,7 +493,7 @@ func TestContextProject(t *testing.T) {
 
 // claimlessGateway issues the token of an app granted several projects or the
 // whole company: it names the company and no project or level.
-func claimlessGateway(t *testing.T) *testutil.Gateway {
+func claimlessGateway(t testing.TB) *testutil.Gateway {
 	gw := testutil.NewGateway(t)
 	gw.IssueToken(testutil.JWT(map[string]any{"companyGlobalId": gw.CompanyID.String()}))
 	return gw
@@ -512,7 +521,12 @@ func TestTokenWithoutProject_LaterCommand(t *testing.T) {
 	t.Setenv(emma.EnvProjectID, "")
 	h.env[emma.EnvClientID], h.env[emma.EnvClientSecret] = testutil.ClientID, testutil.ClientSecret
 	r := h.run("whoami")
-	if r.code != exitcode.Usage || !strings.Contains(r.err, emma.EnvProjectID) || !strings.Contains(r.err, "--project-group") {
-		t.Errorf("%d %s", r.code, r.err)
+	for _, hint := range []string{
+		"--project at login", "`emma config set project UUID` after it", emma.EnvProjectID,
+		"--project-group at login", "`emma config set project-group UUID` after it", emma.EnvProjectGroupID,
+	} {
+		if r.code != exitcode.Usage || !strings.Contains(r.err, hint) {
+			t.Errorf("%d %s, want exit %d with %q", r.code, r.err, exitcode.Usage, hint)
+		}
 	}
 }

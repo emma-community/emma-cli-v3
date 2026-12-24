@@ -136,7 +136,10 @@ func (a *App) login(cmd *cobra.Command, f loginFlags) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(a.IO.Err, "Logged in; context %q saved to %s and made current.\n", name, path)
-	if f.project != "" { // without the flag, login itself used the variable
+	// Without the flag, login itself read the variable. A token that names its
+	// project, and with it a permission level, keeps it over any valid one.
+	env, err := uuid.Parse(a.Getenv(emma.EnvProjectID))
+	if f.project != "" && (scope.PermissionLevel == "" || err != nil || env == uuid.Nil) {
 		a.warnOfEnv(emma.EnvProjectID, "project", scope.ProjectID)
 	}
 	a.warnOfEnv(emma.EnvProjectGroupID, "project group", scope.ProjectGroupID)
