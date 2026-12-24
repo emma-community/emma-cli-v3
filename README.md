@@ -157,7 +157,7 @@ not read `EMMA_API_URL` (the URL comes from `--api-url`, `--contour` or the
 context), and it reads the group from the API instead of using
 `EMMA_PROJECT_GROUP_ID` (without `--project-group`, a value that is not a UUID
 still fails it). In the same way `--project` wins over `EMMA_PROJECT_ID`, whose
-value then only causes a warning.
+value then causes a warning at most.
 
 ## Commands
 

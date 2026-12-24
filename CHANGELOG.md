@@ -13,7 +13,9 @@ exit codes may change before 1.0; each change is listed under Behaviour changes.
   project UUID` switches, and `config get-contexts` has a PROJECT column.
   `EMMA_PROJECT_ID` wins over the context's `project`. For an app whose token
   names its project, `project` is ignored, and `--project` with another
-  project fails the login. `whoami` shows an empty permission level for an app
+  project fails the login. A login with `--project` warns on stderr when
+  `EMMA_PROJECT_ID` would make later commands fail or act in another project.
+  `whoami` shows an empty permission level for an app
   without a project.
 - emma-go-sdk-v3 v0.4.0 → v0.7.0. Since v0.5.0, the SDK's first public
   release, building from source no longer needs `GOPRIVATE` or access to a
