@@ -11,7 +11,7 @@
 //	    contour: dev
 //	    client-id: …
 //	    client-secret: …
-//	    project-group: …   # optional, skips the group lookup
+//	    project-group: …   # optional; commands use it unread, login always reads the group
 //	    api-url: …         # optional, overrides the contour
 //
 // The environment wins over the file, field by field, with the SDK's

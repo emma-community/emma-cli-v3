@@ -95,8 +95,17 @@ emma whoami
 ```
 
 `--contour` is `dev`, `staging` or `prod` (default `prod`); `--api-url` names
-any other gateway (including `/external`). `--project-group` pins the project
-group and skips its lookup.
+any other gateway (including `/external`).
+
+Login always reads the project's group from the API, even when
+`--project-group`, the saved context or `EMMA_PROJECT_GROUP_ID` names one, so a
+key that may not read its project is not saved. `--project-group` saves the
+group with the context, and later commands use it without reading it; login
+fails when it is not the project's group. A login without the flag drops the
+group the context had, and the environment's value is never saved. A failed
+login leaves the config file unchanged. A login warns on stderr when
+`EMMA_PROJECT_GROUP_ID` is not the group it read, since later commands use the
+variable.
 
 ## Config
 
@@ -112,7 +121,7 @@ contexts:
     contour: dev
     client-id: my-app
     client-secret: …
-    project-group: …   # optional
+    project-group: …   # optional; commands use it instead of reading the group
 ```
 
 The client secret is stored in plain text in that file; a keychain store is
@@ -126,9 +135,15 @@ planned. Commands never print it (`config view` shows `REDACTED`).
 | `EMMA_CLIENT_SECRET`    | `client-secret`                 |
 | `EMMA_API_URL`          | `contour` / `api-url`           |
 | `EMMA_PROJECT_GROUP_ID` | `project-group`                 |
+| `EMMA_PROJECT_ID`       | nothing in the file: the project of a key whose token names none (granted several projects or the whole company); needs a project group too. A value that is not a UUID fails every command that calls the API |
 | `EMMA_CONFIG`           | the config file path (`--config` wins) |
 
 With both credential variables set, no config file is needed at all.
+`emma auth login` differs: its flags win over the credential variables, it does
+not read `EMMA_API_URL` (the URL comes from `--api-url`, `--contour` or the
+context), and it reads the group from the API instead of using
+`EMMA_PROJECT_GROUP_ID` (without `--project-group`, a value that is not a UUID
+still fails it).
 
 ## Commands
 
@@ -536,7 +551,7 @@ it are written as before (except `emma microvm exec`'s warnings, also waited
 for at most 1 s, see that command), and documents on stdout in full. Under `-o json` (and `-o yaml`) an error is a document on stderr:
 
 ```json
-{"error": "emma: GET /external/v1/projects: HTTP 403 FORBIDDEN: …", "status": 403, "code": "FORBIDDEN", "details": null}
+{"error": "emma: GET /external/v2/companies/…/projects/…: HTTP 403 FORBIDDEN: …", "status": 403, "code": "FORBIDDEN", "details": null}
 ```
 
 `status` is the HTTP status (`null` without an API answer), `code` the API's
@@ -549,11 +564,11 @@ error code or the CLI's (`USAGE`, `AUTH`, `TIMEOUT`, `OUTCOME_UNKNOWN`,
 |---|---|---|
 | 0 | OK | success; an order completed |
 | 1 | USAGE | usage or validation error, a prompt refused without a terminal, or a local failure (config file) |
-| 2 | API_REFUSAL | the API refused the request (4xx other than 401/403) |
+| 2 | API_REFUSAL | the API refused the request (4xx other than 401/403 and a 404 of the project read) |
 | 3 | ORDER_FAILED | an order ended `failed` or `partial_failure`, or a day-2 order completed but the instance is not in its target state |
 | 4 | TIMEOUT | an order was placed and is not finished: timeout, Ctrl-C / SIGTERM while waiting, or `accept_failed` for more than 3 minutes (`ORDER_ACCEPT_STALLED`); it may still finish, so do not order again. `emma microvm exec --timeout`: the command ran past it and was terminated (`details.killed`, `details.status`) |
 | 5 | OUTCOME_UNKNOWN | outcome unknown: an order may or may not have been placed (the error carries the idempotency key; replay with `--idempotency-key`), or the API gave no usable answer (5xx, 429, network, an unreadable body; `NO_USABLE_ANSWER` when nothing was written: retrying is safe; `emma microvm exec` also exits `NO_USABLE_ANSWER` when the microVM agent says nothing was started, which is not a claim that a retry is safe: see "Run a command in a microVM" in AGENTS.md); a failed `plan delete` or `preset delete` is `OUTCOME_UNKNOWN` with the id: check with `plan get` or `preset get`, and delete again (404 when it is done) |
-| 6 | AUTH | authentication or permission: no or wrong credentials, HTTP 401/403 |
+| 6 | AUTH | authentication or permission: no or wrong credentials, HTTP 401/403; or the project read answered 404 or gave no usable project group |
 | 7 | COMMAND_FAILED | `emma microvm exec`: the command ran and exited non-zero or by a signal (`details.exitCode`, `details.status`) |
 | 130 | INTERRUPTED | Ctrl-C (SIGINT) before anything was written: nothing was ordered (`INTERRUPTED`); `emma microvm exec`: the command was terminated in the microVM (`details.killed`); a second Ctrl-C or SIGTERM while it is being terminated ends the CLI at once, with no document and no `details.killed`: the command may still run |
 | 143 | INTERRUPTED | SIGTERM before anything was written: nothing was ordered (`INTERRUPTED`); `emma microvm exec`: the command was terminated in the microVM (`details.killed`); a second Ctrl-C or SIGTERM while it is being terminated ends the CLI at once, with no document and no `details.killed`: the command may still run |

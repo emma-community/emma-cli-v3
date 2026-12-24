@@ -7,13 +7,40 @@ exit codes may change before 1.0; each change is listed under Behaviour changes.
 
 ## Unreleased
 
-- emma-go-sdk-v3 v0.4.0 → v0.5.0, the SDK's first public release. Building
-  from source no longer needs `GOPRIVATE` or access to a private repository,
-  and CI no longer reads the `EMMA_SDK_READ_TOKEN` secret. No command or
-  output changes.
+- emma-go-sdk-v3 v0.4.0 → v0.7.0. Since v0.5.0, the SDK's first public
+  release, building from source no longer needs `GOPRIVATE` or access to a
+  private repository, and CI no longer reads the `EMMA_SDK_READ_TOKEN` secret.
+  v0.7.0 brings the project read listed first under Behaviour changes.
+- Requires an API that serves
+  `GET /v2/companies/{company}/projects/{project}`: `emma auth login` fails
+  against one that does not.
 
 Behaviour changes:
 
+- `emma auth login` always reads the project's group from
+  `GET /v2/companies/{company}/projects/{project}`, even when
+  `--project-group`, the saved context or `EMMA_PROJECT_GROUP_ID` names one.
+  Before, a named group skipped the only API call made with the key, so a key
+  the API refuses was saved. A failed read saves nothing. After a login, a
+  warning on stderr says when `EMMA_PROJECT_GROUP_ID` is not the group read.
+- `emma auth login --project-group` with another group than the project's
+  exits 1 (USAGE) and saves nothing.
+- `emma auth login` without `--project-group` drops the `project-group` the
+  context had, including one set with `emma config set`.
+- Every command that needs the project group and has no pinned one (no
+  `project-group` in the context, no `EMMA_PROJECT_GROUP_ID`) now reads
+  `GET /v2/companies/{company}/projects/{project}` instead of
+  `GET /v1/projects`, and against an API without that route fails with exit 6
+  (AUTH).
+- A key granted several projects or the whole company, whose token names no
+  project, now works with `EMMA_PROJECT_ID` and a project group
+  (`--project-group` or `EMMA_PROJECT_GROUP_ID`) set; `emma auth login` checks
+  the group against the API as for any key. Without them login and every
+  command that needs the project exit 1 (USAGE) and name the missing setting;
+  before, they always failed with exit 6 (AUTH) for such a key.
+- An `EMMA_PROJECT_ID` that is not a UUID fails every command that calls the
+  API with exit 1 (USAGE), also for a key whose token names its project.
+  Before, the variable was not read.
 - Every command: writing the final error to stderr waits at most 1 s, so a
   stderr that stopped reading (a paused terminal) no longer holds back the
   exit code at that write; the error is then lost. Other notes on stderr

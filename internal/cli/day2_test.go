@@ -193,8 +193,8 @@ func TestDay2_APIRefusals(t *testing.T) {
 	// The scope lookup before a preset create fails: no usable answer.
 	h, gw := commerce(t)
 	gw.FailProjects(500)
-	if r := h.run("preset", "create", "-f", "testdata/presets/network.yaml"); r.code == 0 {
-		t.Errorf("scope failure: exit 0")
+	if r := h.run("preset", "create", "-f", "testdata/presets/network.yaml"); r.code != exitcode.Unknown {
+		t.Errorf("scope failure: exit %d %s", r.code, r.err)
 	}
 }
 
