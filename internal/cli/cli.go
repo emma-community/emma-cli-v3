@@ -130,8 +130,8 @@ func classify(ctx context.Context, err error) error {
 	case exitcode.Of(err) == exitcode.Unknown && exitcode.NoWrite(err):
 		return &exitcode.NoAnswerError{Err: err}
 	case errors.Is(err, emma.ErrProjectRequired):
-		return exitcode.Usagef("%v: this service app has no project of its own; set %s to the project, and its group "+
-			"with --project-group at login or %s", err, emma.EnvProjectID, emma.EnvProjectGroupID)
+		return exitcode.Usagef("%v; such a key needs both %s and a project group "+
+			"(--project-group at login, or %s)", err, emma.EnvProjectID, emma.EnvProjectGroupID)
 	}
 	return err
 }

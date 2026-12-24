@@ -347,13 +347,13 @@ func TestLogin_TokenWithoutProject(t *testing.T) {
 		name           string
 		project, group string // environment
 		args           []string
-		refusal        string // what the usage error names; "" for a login that works
+		refusal        string // what the usage error says is wrong; "" for a login that works
 		reads          int
 		savedGroup     string
 	}{
-		{name: "neither", refusal: emma.EnvProjectID},
-		{name: "group only", args: []string{"--project-group", group}, refusal: emma.EnvProjectID},
-		{name: "project only", project: project, refusal: emma.EnvProjectGroupID},
+		{name: "neither", refusal: "set WithProject or"},
+		{name: "group only", args: []string{"--project-group", group}, refusal: "set WithProject or"},
+		{name: "project only", project: project, refusal: "set WithProjectGroup or"},
 		{name: "another project's group", project: project, args: []string{"--project-group", other}, refusal: other, reads: 1},
 		{name: "both from the environment", project: project, group: group, reads: 1},
 		{name: "group from the flag", project: project, args: []string{"--project-group", group}, reads: 1, savedGroup: group},
@@ -375,7 +375,7 @@ func TestLogin_TokenWithoutProject(t *testing.T) {
 			}
 			if tt.refusal != "" {
 				if r.code != exitcode.Usage || !strings.Contains(r.err, tt.refusal) || !strings.Contains(r.err, "--project-group") {
-					t.Errorf("%d %s, want exit %d naming %s and the flag", r.code, r.err, exitcode.Usage, tt.refusal)
+					t.Errorf("%d %s, want exit %d with %q and the flag", r.code, r.err, exitcode.Usage, tt.refusal)
 				}
 				h.assertNothingSaved(r, before)
 				return
@@ -401,7 +401,21 @@ func TestMalformedEnvProject(t *testing.T) {
 	h.seedConfig(gw.URL(), "")
 	t.Setenv(emma.EnvProjectID, "nope")
 	r := h.run("whoami")
-	if r.code != exitcode.Usage || !strings.Contains(r.err, emma.EnvProjectID) || gw.ProjectCalls() != 0 {
-		t.Errorf("%d %s, %d project reads", r.code, r.err, gw.ProjectCalls())
+	if r.code != exitcode.Usage || !strings.Contains(r.err, emma.EnvProjectID) || len(gw.UserAgents()) != 0 {
+		t.Errorf("%d %s, %d requests", r.code, r.err, len(gw.UserAgents()))
+	}
+}
+
+// TestTokenWithoutProject_LaterCommand: any command that needs the project
+// names the CLI's settings, not only login.
+func TestTokenWithoutProject_LaterCommand(t *testing.T) {
+	gw := testutil.NewGateway(t)
+	gw.IssueToken(testutil.JWT(map[string]any{"companyGlobalId": gw.CompanyID.String()}))
+	h := newHarness(t)
+	h.seedConfig(gw.URL(), gw.ProjectGroupID.String())
+	h.env[emma.EnvClientID], h.env[emma.EnvClientSecret] = testutil.ClientID, testutil.ClientSecret
+	r := h.run("whoami")
+	if r.code != exitcode.Usage || !strings.Contains(r.err, emma.EnvProjectID) || !strings.Contains(r.err, "--project-group") {
+		t.Errorf("%d %s", r.code, r.err)
 	}
 }
